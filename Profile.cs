@@ -142,7 +142,7 @@ namespace KeyWindow
             string label;
             return ShortLabels.TryGetValue(k,out label) ? label : FullKeyName(k);
         }
-        static string KeyCode(Keys k)
+        internal static string KeyCode(Keys k)
         {
             if (k==Keys.None) return "";
             if ((k>=Keys.D0 && k<=Keys.D9) || (k>=Keys.A && k<=Keys.Z)) return FullKeyName(k);

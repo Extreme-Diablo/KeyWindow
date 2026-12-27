@@ -4,6 +4,7 @@ using System.Drawing;
 using System.Globalization;
 using System.IO;
 using System.Text;
+using System.Windows.Forms;
 
 namespace KeyWindow
 {
@@ -16,6 +17,7 @@ namespace KeyWindow
         const string AutoParkFlag="AutoPark=1";
         const string NativeMinimizeFlag="NativeMinimize=1";
         const string RecentPrefix="Recent=";
+        const string ReturnPrefix="ReturnKey=";
         internal const int RecentLimit=8;
         // null is a pre-history session. An empty list was explicitly cleared.
         internal List<string> RecentFiles;
@@ -24,6 +26,7 @@ namespace KeyWindow
         internal bool AutoPark;
         internal bool NativeMinimize;
         internal AppStyle Style;
+        internal Keys ReturnKey=Keys.T;
         static readonly CultureInfo Invariant=CultureInfo.InvariantCulture;
 
         static string StateDirectory(string file)
@@ -74,17 +77,27 @@ namespace KeyWindow
             if(new FileInfo(file).Length>64*1024)throw new InvalidDataException();
             var lines=File.ReadAllLines(file,new UTF8Encoding(false,true));
             int x,y;
-            if(lines.Length<4 || lines.Length>7+RecentLimit || lines[0]!=Header ||
+            if(lines.Length<4 || lines.Length>8+RecentLimit || lines[0]!=Header ||
                 !int.TryParse(lines[1],NumberStyles.Integer,Invariant,out x) ||
                 !int.TryParse(lines[2],NumberStyles.Integer,Invariant,out y) ||
                 Math.Abs((long)x)>10000000 || Math.Abs((long)y)>10000000)
                 throw new InvalidDataException();
             var session=new WindowSession{ Position=new Point(x,y), LastIni=ResolveIni(file,lines[3]) };
-            bool hasStyle=false;
+            bool hasStyle=false,hasReturn=false;
             for(int i=4;i<lines.Length;i++)
             {
                 if(lines[i]==AutoParkFlag && !session.AutoPark)session.AutoPark=true;
                 else if(lines[i]==NativeMinimizeFlag && !session.NativeMinimize)session.NativeMinimize=true;
+                else if(!hasReturn && lines[i].StartsWith(ReturnPrefix,StringComparison.Ordinal))
+                {
+                    hasReturn=true;
+                    string code=lines[i].Substring(ReturnPrefix.Length);
+                    if(code=="Off")session.ReturnKey=Keys.None;
+                    else{
+                        session.ReturnKey=Profile.ParseKey(code);
+                        if(!Profile.IsSupported(session.ReturnKey))throw new InvalidDataException();
+                    }
+                }
                 else if(lines[i].StartsWith(RecentPrefix,StringComparison.Ordinal))
                 {
                     string item=ResolveIni(file,lines[i].Substring(RecentPrefix.Length));
@@ -125,6 +138,7 @@ namespace KeyWindow
                 if(AutoPark)lines.Add(AutoParkFlag);
                 if(NativeMinimize)lines.Add(NativeMinimizeFlag);
                 if(Style!=AppStyle.System)lines.Add("Style="+Style);
+                if(ReturnKey!=Keys.T)lines.Add(ReturnPrefix+(ReturnKey==Keys.None ? "Off" : Profile.KeyCode(ReturnKey)));
                 if(RecentFiles!=null){
                     if(RecentFiles.Count==0)lines.Add(RecentPrefix);
                     foreach(string recent in RecentFiles)lines.Add(RecentPrefix+StoredIni(file,recent));

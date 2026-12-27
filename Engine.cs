@@ -223,7 +223,7 @@ namespace KeyWindow
         internal bool FocusPaused { get; private set; }
         readonly Random timerRandom;
         readonly DeliveryRetry activationRetry=new DeliveryRetry();
-        internal readonly Action<string> ReportRetry;
+        readonly Action<string,bool> reportRetry;
         bool backgroundNotified;
         internal bool RestorePending { get; private set; }
         bool? lastForeground;
@@ -239,13 +239,18 @@ namespace KeyWindow
         readonly Dictionary<Keys,int> presses = new Dictionary<Keys,int>();
         public int PressCount(Keys key) { int n; return presses.TryGetValue(key,out n) ? n : 0; }
 
-        public Engine(Target t,Profile p,Action<string> reportRetry=null,Func<bool> hasGameFocus=null,Random timerRandom=null)
+        public Engine(Target t,Profile p,Action<string,bool> reportRetry=null,Func<bool> hasGameFocus=null,Random timerRandom=null)
         {
             target=t;
             profile=p;
             this.timerRandom=timerRandom ?? new Random();
             this.hasGameFocus=hasGameFocus;
-            ReportRetry=reportRetry ?? delegate(string message){};
+            this.reportRetry=reportRetry;
+        }
+
+        internal void ReportRetry(string detail,bool recovered=false)
+        {
+            if(reportRetry!=null)reportRetry(detail,recovered);
         }
 
         void Begin(bool probe, bool sequenceOnly)
@@ -450,7 +455,7 @@ namespace KeyWindow
                         nowMs+timer.ElapsedMilliseconds,timer.ElapsedMilliseconds));
                     return false;
                 }
-                if(activationRetry.Count>0)ReportRetry("활성 알림 전달 성공 · 재시도 "+activationRetry.Count+"회");
+                if(activationRetry.Count>0)ReportRetry("활성 알림 전달 성공 · 재시도 "+activationRetry.Count+"회",true);
                 activationRetry.Reset();
             }
             backgroundNotified=!foreground;

@@ -43,6 +43,7 @@ namespace KeyWindow
         }
         void DisposeTray()
         {
+            if(diagnostics!=null){diagnostics.Dispose();diagnostics=null;}
             if(trayIcon!=null){
                 trayIcon.Visible=false;
                 trayIcon.Dispose();
@@ -69,9 +70,12 @@ namespace KeyWindow
             trayMenu.Items.Add(trayStatus);
             trayMenu.Items.Add(new ToolStripSeparator());
             trayMenu.Items.Add("헬퍼 열기",null,delegate{ShowHelper();});
+            trayMenu.Items.Add(new ToolStripMenuItem("실행 상태 진단",null,delegate{OpenDiagnostics();}){
+                ShortcutKeyDisplayString="Ctrl+D"
+            });
             pauseItem=new ToolStripMenuItem("일시정지",null,delegate{ToggleTrayPause(clock.ElapsedMilliseconds);});
             stopItem=new ToolStripMenuItem("중지",null,delegate{
-                if(!Active)return;
+                if(!Active && !Returning)return;
                 Stop("트레이에서 중지했습니다.","트레이 중지");
                 ResetSample();
             });
@@ -87,6 +91,7 @@ namespace KeyWindow
                 scheduleItem.DropDownItems.Add(text,null,delegate{ScheduleAfter(minutes,clock.ElapsedMilliseconds);});
             }
             scheduleItem.DropDownItems.Add("시각 지정…",null,delegate{ChooseStopTime();});
+            AddReturnKeyMenu();
             scheduleItem.DropDownItems.Add(new ToolStripSeparator());
             cancelItem=new ToolStripMenuItem("예약 취소",null,delegate{CancelSchedule();});
             scheduleItem.DropDownItems.Add(cancelItem);
@@ -104,6 +109,7 @@ namespace KeyWindow
         }
         string TrayState()
         {
+            if(Returning)return "귀환 키 전송 중";
             if(!Active)return target==null ? "대상 미지정" : target.Demo ? "테스트 준비" : "준비";
             if(trayPaused)return "전체 일시정지";
             if(engine.FocusPaused)return "게임 복귀 대기";
@@ -129,11 +135,15 @@ namespace KeyWindow
             trayStatus.Text=status;
             trayStatus.Tag=!Active ? Muted : paused ? Amber : Accent;
             pauseItem.Text=trayPaused ? "재개" : "전체 일시정지";
-            pauseItem.Enabled=stopItem.Enabled=Active;
+            pauseItem.Enabled=Active;
+            stopItem.Enabled=Active || Returning;
+            stopItem.Text=Returning ? "귀환 취소" : "중지";
             recoverItem.Enabled=target!=null && target.IsGame && !target.Demo && (parking.Parked || target.Minimized);
             cancelItem.Enabled=schedule.Armed || pendingMinutes!=0;
             scheduleItem.Text="예약 중지"+(cancelItem.Enabled ? "   ·   "+ScheduleText(now) : "");
-            filesItem.Enabled=!Active && !busy;
+            RefreshReturnKeyMenu();
+            filesItem.Enabled=!Active && !busy && !Returning;
+            scheduleItem.Enabled=!Returning;
         }
         void UpdateTray()
         {
@@ -245,7 +255,7 @@ namespace KeyWindow
                 UpdateTray();
                 return false;
             }
-            Stop("예약 시간이 되어 중지했습니다.","예약 중지");
+            StopAndReturn(now);
             ResetSample();
             return true;
         }

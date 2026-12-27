@@ -174,6 +174,100 @@ namespace KeyWindow
             typeof(Target).GetProperty("IsGame").GetSetMethod(true).Invoke(game,new object[]{true});
             return game;
         }
+        static void TestReconnect(string state,string ini)
+        {
+            const string title="Diablo IV", duplicate="Duplicate private game windows";
+            const BindingFlags priv=BindingFlags.Instance|BindingFlags.NonPublic;
+            var profile=TestProfiles.WithRules();
+            profile.Window=title;
+            profile.Sequences.Add(new KeySequence{Slot=1,Trigger=Keys.F5,
+                Steps={new SequenceStep{Key=Keys.A,WaitMs=200}}});
+            profile.Save(ini);
+            new WindowSession{LastIni=ini}.Save(state);
+            int calls=0;
+            bool ambiguous=false;
+            string requested=null;
+            Target candidate=null;
+            using(var first=new Receiver(title))
+            using(var second=new Receiver(title))
+            using(var wrong=new Receiver("디아블로 IV"))
+            using(var form=Launch(state,delegate(string name){
+                calls++;
+                requested=name;
+                if(ambiguous)throw new InvalidOperationException(duplicate);
+                return candidate;
+            })){
+                form.CheckGameConnection(10000);
+                ambiguous=true;
+                form.CheckGameConnection(11999);
+                Check(calls==2 && requested==title && Field<Target>(form,"target")==null,
+                    "A missing game is polled with the selected title at most once per two seconds");
+                form.CheckGameConnection(12000);
+                form.CheckGameConnection(14000);
+                int errors=0;
+                foreach(string file in Directory.GetFiles(Path.Combine(Path.GetDirectoryName(state),"log"),"*.log"))
+                    foreach(string line in File.ReadLines(file))if(line.Contains(duplicate))errors++;
+                Check(calls==4 && errors==1 && Field<bool>(form,"noticeError") && Field<Target>(form,"target")==null,
+                    "Ambiguous windows remain unbound and duplicate lookup errors are logged once");
+                ambiguous=false;
+                candidate=PrivateGame(wrong,"디아블로 IV");
+                form.CheckGameConnection(16000);
+                Check(calls==5 && Field<Target>(form,"target")==null && wrong.Downs==0 && !wrong.Activated,
+                    "Automatic connection refuses a valid window with the wrong profile title");
+                var original=PrivateGame(first,title);
+                candidate=original;
+                form.CheckGameConnection(18000);
+                Check(calls==6 && Field<Target>(form,"target")==original && !Field<bool>(form,"noticeError") &&
+                    Field<Engine>(form,"engine")==null && !Field<bool>(form,"sampled") && first.Downs==0 && !first.Activated,
+                    "A game that launches later is connected idle without sending input or taking focus");
+                candidate=PrivateGame(second,title);
+                form.CheckGameConnection(20000);
+                Check(calls==6 && Field<Target>(form,"target")==original,
+                    "An existing binding is never replaced by a matching second game");
+
+                // Only the private receiver receives input. Inject its focus state without activating it.
+                var engine=new Engine(original,profile,null,()=>true);
+                typeof(MainForm).GetField("engine",priv).SetValue(form,engine);
+                engine.Start(20010);
+                engine.StartSequence(profile.Sequences[0],20010);
+                engine.Tick(20020,false);
+                Application.DoEvents();
+                Check(engine.FourHeld && engine.SequenceCount==1 && first.Downs>0 && !first.Activated,
+                    "The private original has an active hold and sequence before closing");
+                first.Dispose();
+                form.SampleControls(false,k=>false,20030);
+                Check(!engine.Running && Field<Target>(form,"target")==null && Field<Engine>(form,"engine")==null,
+                    "A closed game ends the current run before another search");
+                form.CheckGameConnection(22000);
+                Check(calls==7 && Field<Target>(form,"target")==candidate && Field<Engine>(form,"engine")==null &&
+                    !Field<bool>(form,"sampled") && Field<Label>(form,"state").Text=="준비",
+                    "A replacement game is ready without resuming the old engine");
+                form.SampleControls(true,k=>k==Keys.F1 || k==Keys.F5,22010);
+                form.SampleControls(true,k=>k==Keys.F1 || k==Keys.F5,22150);
+                form.SampleControls(true,k=>false,22180);
+                Application.DoEvents();
+                Check(Field<Engine>(form,"engine")==null && !Field<bool>(form,"noticeError") &&
+                    second.Downs==0 && second.Ups==0 && !second.Activated,
+                    "Held start and sequence keys across reconnection are ignored until released");
+
+                using(var demo=new ReceiverForm()){
+                    var test=Target.ForTest(demo.Handle);
+                    typeof(MainForm).GetField("savedGame",priv).SetValue(form,candidate);
+                    typeof(MainForm).GetField("receiver",priv).SetValue(form,demo);
+                    typeof(MainForm).GetField("target",priv).SetValue(form,test);
+                    second.Dispose();
+                    form.SampleControls(false,k=>false,23000);
+                    form.CheckGameConnection(24000);
+                    Check(calls==7 && Field<Target>(form,"savedGame")==null && Field<Target>(form,"target")==test,
+                        "A lost saved game does not start a search or replace an open test receiver");
+                }
+                form.SampleControls(false,k=>false,24010);
+                candidate=null;
+                form.CheckGameConnection(26000);
+                Check(calls==8 && Field<Target>(form,"target")==null && Field<ReceiverForm>(form,"receiver")==null,
+                    "Automatic lookup resumes after the test receiver closes");
+            }
+        }
         static void TestProfileBinding(string state,string ini,string alternate)
         {
             const string title="Diablo IV";
@@ -245,6 +339,7 @@ namespace KeyWindow
                 TestUnavailable(state,true);
                 TestRestored(state,ini);
                 TestProfileBinding(state,ini,example);
+                TestReconnect(state,ini);
                 return 0;
             }catch(Exception e){Console.Error.WriteLine("FAIL "+e);return 1;}
             finally{

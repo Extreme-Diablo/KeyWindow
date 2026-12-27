@@ -58,7 +58,7 @@ namespace KeyWindow
     }
 
     // Per-run state. Only the bound game window is ever positioned or notified.
-    internal sealed class AimSession
+    internal sealed partial class AimSession
     {
         [StructLayout(LayoutKind.Sequential)]
         struct Rect { public int left,top,right,bottom; }
@@ -194,7 +194,7 @@ namespace KeyWindow
 
         // This move outlives a single coordinate transfer. In particular it must never
         // keep the engine in Waiting or replace the transient transfer's initial rect.
-        internal sealed class Parking
+        internal sealed partial class Parking
         {
             [StructLayout(LayoutKind.Sequential)]
             struct Placement {
@@ -297,6 +297,13 @@ namespace KeyWindow
                     // SM_YVIRTUALSCREEN + SM_CYVIRTUALSCREEN includes monitors above and below the primary.
                     int y=GetSystemMetrics(77)+GetSystemMetrics(79)+64;
                     if(target.Foreground || target.Switching || !target.StillOwned)return;
+                    if(!native){
+                        SaveRecovery(target,y);
+                        if(target.Foreground || target.Switching || !target.Valid || target.Minimized || target.Hidden){
+                            ReleaseOwner();
+                            return;
+                        }
+                    }
                     owner=target;
                     this.native=native;
                     windowsPlacement=false;
@@ -317,18 +324,29 @@ namespace KeyWindow
                 } finally { SetThreadDpiAwarenessContext(dpi); }
             }
 
+            static Rect VisibleHome(Rect saved)
+            {
+                if(MonitorFromRect(ref saved,0)!=IntPtr.Zero)return saved;
+                // The monitor holding the original position was disconnected.
+                int w=saved.right-saved.left,h=saved.bottom-saved.top;
+                saved.left=Math.Max(0,(GetSystemMetrics(0)-w)/2);
+                saved.top=Math.Max(0,(GetSystemMetrics(1)-h)/2);
+                saved.right=saved.left+w;saved.bottom=saved.top+h;
+                return saved;
+            }
+
             internal void Restore()
             {
                 EndHelperMinimize();
                 if(!Parked)return;
-                if(!owner.StillOwned){owner=null;return;}
+                if(!owner.StillOwned){ReleaseOwner();return;}
                 var dpi=EnterPixels();
                 try {
                     var window=owner.Window;
                     if(native){
                         if(owner.Minimized)ShowWindow(window,4); // SW_SHOWNOACTIVATE
                         if(owner.Minimized)throw new InvalidOperationException("게임 창을 복구하지 못했습니다. 복구를 다시 누르세요.");
-                        if(windowsPlacement){owner=null;return;}
+                        if(windowsPlacement){ReleaseOwner();return;}
                     }
                     bool restored;
                     if(owner.Minimized || IsZoomed(window)){
@@ -341,12 +359,7 @@ namespace KeyWindow
                     }else{
                         Rect actual;
                         int w=home.right-home.left,h=home.bottom-home.top;
-                        if(MonitorFromRect(ref home,0)==IntPtr.Zero){
-                            // The monitor holding the original position was disconnected.
-                            home.left=Math.Max(0,(GetSystemMetrics(0)-w)/2);
-                            home.top=Math.Max(0,(GetSystemMetrics(1)-h)/2);
-                            home.right=home.left+w;home.bottom=home.top+h;
-                        }
+                        home=VisibleHome(home);
                         restored=SetWindowPos(window,IntPtr.Zero,home.left,home.top,0,0,PositionOnly) &&
                             GetWindowRect(window,out actual) && actual.Equals(home);
                         if(!restored && owner.StillOwned && !owner.Hidden && !IsZoomed(window))
@@ -354,7 +367,7 @@ namespace KeyWindow
                                 GetWindowRect(window,out actual) && actual.Equals(home);
                     }
                     if(!restored)throw new InvalidOperationException("게임 창을 원위치로 돌리지 못했습니다. 복구를 다시 누르세요.");
-                    owner=null;
+                    ReleaseOwner();
                 } finally { SetThreadDpiAwarenessContext(dpi); }
             }
         }
@@ -396,7 +409,7 @@ namespace KeyWindow
                     RestorePixels();
                     schedule.Delivered();
                     Updates++;
-                    if(pointRetry.Count>0)engine.ReportRetry("조준 좌표 전달 성공 · 재시도 "+pointRetry.Count+"회");
+                    if(pointRetry.Count>0)engine.ReportRetry("조준 좌표 전달 성공 · 재시도 "+pointRetry.Count+"회",true);
                     pointRetry.Reset();
                     return;
                 }
