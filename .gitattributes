@@ -1,0 +1,11 @@
+# 빌드 버전은 소스 파일의 바이트를 기준으로 하므로 줄바꿈을 일정하게 유지한다.
+* text=auto eol=lf
+*.cs text eol=lf diff=csharp
+*.ps1 text eol=lf
+*.md text eol=lf
+
+# INPUT 호환 프로필과 이미지의 원본 바이트를 보존한다.
+*.ini binary -eol
+*.state text eol=crlf
+*.ico binary -eol
+*.png binary -eol

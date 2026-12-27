@@ -1,0 +1,19 @@
+# 로컬 설정과 개인 프로필
+/KeyWindow.state
+/KeyWindow.state.*.tmp
+*.ini
+!/ini/연속키 예제.ini
+
+# 빌드 및 테스트 결과
+/build/
+*.exe
+*.pdb
+/tests/*.png
+/tests/ProfileWork/
+/tests/Session-*/
+/tests/Startup-*/
+
+# 편집기별 설정
+/.vs/
+*.user
+*.suo

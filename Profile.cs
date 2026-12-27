@@ -1,0 +1,545 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Windows.Forms;
+
+namespace KeyWindow
+{
+    internal sealed class KeyRule
+    {
+        internal Keys Key;
+        internal bool Hold, Pause;
+        internal int Slot, Interval, Delay, RandomMs, PressMs=0;
+    }
+
+    internal sealed class SequenceStep
+    {
+        internal Keys Key;
+        internal int WaitMs;
+    }
+
+    internal sealed class KeySequence
+    {
+        internal int Slot, Type;
+        internal Keys Trigger;
+        internal List<SequenceStep> Steps = new List<SequenceStep>();
+    }
+
+    internal sealed class Profile
+    {
+        internal bool ConvertedSequenceHold;
+        internal string Name, Window, ImportWarning;
+        internal Keys Start;
+        internal List<Keys> ExtraStarts = new List<Keys>();
+        internal IEnumerable<Keys> StartKeys
+        {
+            get
+            {
+                yield return Start;
+                foreach (Keys extra in ExtraStarts) yield return extra;
+            }
+        }
+        internal List<Keys> Stops = new List<Keys>(), Pauses = new List<Keys>();
+        internal List<KeyRule> Rules = new List<KeyRule>(), DisabledRules = new List<KeyRule>();
+        internal List<KeySequence> Sequences = new List<KeySequence>();
+        internal bool RandomEnabled=true, BackgroundTriggers, IsLegacy;
+        internal int MinPress = 30, MaxPress = 90;
+        const int MaxTime = 86400000;
+        static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
+
+        internal static Profile Empty()
+        {
+            var p = new Profile { Name="새 파일", Window="디아블로 IV", Start=Keys.F1 };
+            p.Stops.Add(Keys.F2);
+            return p;
+        }
+
+        internal static Profile Default()
+        {
+            Profile p = Empty();
+            p.Name = "운석낙하";
+            p.Stops.Add(Keys.T);
+            p.Pauses.AddRange(new[] { Keys.X, Keys.W });
+            foreach (Keys key in new[] { Keys.D1, Keys.D2, Keys.D3, Keys.D4, Keys.E })
+            {
+                bool hold = key==Keys.D4;
+                p.Rules.Add(new KeyRule { Slot=p.Rules.Count+1, Key=key, Pause=true,
+                    Hold=hold, Interval=hold ? 200 : 500, RandomMs=50 });
+            }
+            return p;
+        }
+
+        // Use the Win32 spelling when it is different from a WinForms key name.
+        static readonly Dictionary<Keys,string> VkNames = new Dictionary<Keys,string> {
+            {Keys.ShiftKey,"SHIFT"}, {Keys.ControlKey,"CONTROL"}, {Keys.Menu,"MENU"},
+            {Keys.LControlKey,"LCONTROL"}, {Keys.RControlKey,"RCONTROL"},
+            {Keys.LShiftKey,"LSHIFT"}, {Keys.RShiftKey,"RSHIFT"},
+            {Keys.Capital,"CAPITAL"}, {Keys.Return,"RETURN"}, {Keys.Prior,"PRIOR"}, {Keys.Next,"NEXT"},
+            {Keys.Snapshot,"SNAPSHOT"}, {Keys.HangulMode,"HANGUL"}, {Keys.HanjaMode,"HANJA"},
+            {Keys.Oem1,"OEM_1"}, {Keys.Oemplus,"OEM_PLUS"}, {Keys.Oemcomma,"OEM_COMMA"},
+            {Keys.OemMinus,"OEM_MINUS"}, {Keys.OemPeriod,"OEM_PERIOD"}, {Keys.Oem2,"OEM_2"},
+            {Keys.Oem3,"OEM_3"}, {Keys.Oem4,"OEM_4"}, {Keys.Oem5,"OEM_5"},
+            {Keys.Oem6,"OEM_6"}, {Keys.Oem7,"OEM_7"}, {Keys.Oem8,"OEM_8"}, {Keys.Oem102,"OEM_102"},
+            {Keys.IMEConvert,"CONVERT"}, {Keys.IMENonconvert,"NONCONVERT"}, {Keys.IMEAccept,"ACCEPT"},
+            {Keys.IMEModeChange,"MODECHANGE"}, {Keys.JunjaMode,"JUNJA"}, {Keys.FinalMode,"FINAL"},
+            {Keys.BrowserBack,"BROWSER_BACK"}, {Keys.BrowserForward,"BROWSER_FORWARD"},
+            {Keys.BrowserRefresh,"BROWSER_REFRESH"}, {Keys.BrowserStop,"BROWSER_STOP"},
+            {Keys.BrowserSearch,"BROWSER_SEARCH"}, {Keys.BrowserFavorites,"BROWSER_FAVORITES"},
+            {Keys.BrowserHome,"BROWSER_HOME"}, {Keys.VolumeMute,"VOLUME_MUTE"},
+            {Keys.VolumeDown,"VOLUME_DOWN"}, {Keys.VolumeUp,"VOLUME_UP"},
+            {Keys.MediaNextTrack,"MEDIA_NEXT_TRACK"}, {Keys.MediaPreviousTrack,"MEDIA_PREV_TRACK"},
+            {Keys.MediaStop,"MEDIA_STOP"}, {Keys.MediaPlayPause,"MEDIA_PLAY_PAUSE"},
+            {Keys.LaunchMail,"LAUNCH_MAIL"}, {Keys.SelectMedia,"LAUNCH_MEDIA_SELECT"},
+            {Keys.LaunchApplication1,"LAUNCH_APP1"}, {Keys.LaunchApplication2,"LAUNCH_APP2"},
+            {Keys.OemClear,"OEM_CLEAR"}
+        };
+        static readonly Dictionary<Keys,string> Labels = new Dictionary<Keys,string> {
+            {Keys.None,""}, {Keys.ControlKey,"Ctrl"}, {Keys.Menu,"Alt"}, {Keys.ShiftKey,"Shift"},
+            {Keys.LControlKey,"LCtrl"}, {Keys.RControlKey,"RCtrl"}, {Keys.LMenu,"LAlt"}, {Keys.RMenu,"RAlt"},
+            {Keys.LShiftKey,"LShift"}, {Keys.RShiftKey,"RShift"}, {Keys.Escape,"Esc"},
+            {Keys.Back,"Backspace"}, {Keys.Return,"Enter"}, {Keys.Prior,"PageUp"}, {Keys.Next,"PageDown"},
+            {Keys.Capital,"CapsLock"}, {Keys.Scroll,"ScrollLock"}, {Keys.Snapshot,"PrintScreen"},
+            {Keys.HangulMode,"한/영"}, {Keys.HanjaMode,"한자"},
+            {Keys.Oem1,";"}, {Keys.Oemplus,"="}, {Keys.Oemcomma,","}, {Keys.OemMinus,"-"},
+            {Keys.OemPeriod,"."}, {Keys.Oem2,"/"}, {Keys.Oem4,"["}, {Keys.Oem5,"\\"},
+            {Keys.Oem6,"]"}, {Keys.Oem7,"'"}, {Keys.Oem3,"\u0060"},
+            {Keys.Multiply,"Num *"}, {Keys.Add,"Num +"}, {Keys.Subtract,"Num -"},
+            {Keys.Divide,"Num /"}, {Keys.Decimal,"Num ."}
+        };
+        static readonly Dictionary<string,Keys> KeyCodes = BuildKeyCodes();
+        static bool LegacyMouse(Keys k)
+        {
+            return k==Keys.LButton || k==Keys.RButton || k==Keys.MButton || k==Keys.XButton1 || k==Keys.XButton2;
+        }
+        internal static bool IsSupported(Keys k)
+        {
+            // Real single-key VKs only. Reject mouse buttons, undefined codes, modifier masks and chords.
+            return k>=Keys.Back && k<=Keys.OemClear && k!=Keys.LineFeed && k!=Keys.ProcessKey &&
+                k!=Keys.Packet && k!=Keys.NoName && Enum.IsDefined(typeof(Keys),k);
+        }
+        internal static string KeyName(Keys k)
+        {
+            if (k>=Keys.D0 && k<=Keys.D9) return ((int)k-(int)Keys.D0).ToString(Inv);
+            string label;
+            return Labels.TryGetValue(k,out label) ? label : k.ToString();
+        }
+        static string KeyCode(Keys k)
+        {
+            if (k==Keys.None) return "";
+            if ((k>=Keys.D0 && k<=Keys.D9) || (k>=Keys.A && k<=Keys.Z)) return KeyName(k);
+            string code;
+            return "VK_" + (VkNames.TryGetValue(k,out code) ? code : k.ToString().ToUpperInvariant());
+        }
+        static Dictionary<string,Keys> BuildKeyCodes()
+        {
+            var codes = new Dictionary<string,Keys>(StringComparer.OrdinalIgnoreCase);
+            foreach (string name in Enum.GetNames(typeof(Keys)))
+            {
+                var key=(Keys)Enum.Parse(typeof(Keys),name);
+                if (!IsSupported(key) && !LegacyMouse(key)) continue;
+                codes[name]=key;
+                codes[KeyName(key)]=key;
+                codes[KeyCode(key)]=key;
+                codes["VK_"+name]=key;
+                string vk;
+                if (VkNames.TryGetValue(key,out vk)) codes[vk]=key;
+            }
+            return codes;
+        }
+        internal static Keys ParseKey(string raw)
+        {
+            Keys key;
+            if (raw!=null && KeyCodes.TryGetValue(raw.Trim(),out key)) return key;
+            throw new InvalidDataException("지원하지 않는 키입니다. " + raw);
+        }
+
+        // A generic modifier overlaps its individual left/right variants.
+        internal static Keys Family(Keys key)
+        {
+            switch (key)
+            {
+                case Keys.LControlKey: case Keys.RControlKey: return Keys.ControlKey;
+                case Keys.LShiftKey: case Keys.RShiftKey: return Keys.ShiftKey;
+                case Keys.LMenu: case Keys.RMenu: return Keys.Menu;
+                default: return key;
+            }
+        }
+        internal static bool Overlaps(Keys a, Keys b)
+        {
+            return a!=Keys.None && b!=Keys.None && (a==b || Family(a)==b || Family(b)==a);
+        }
+        static void CheckKey(Keys k, string role, Dictionary<Keys,string> used=null)
+        {
+            if (!IsSupported(k)) throw new InvalidDataException(role+"에 키보드 키를 지정하세요.");
+            if (used==null) return;
+            foreach (var other in used)
+                if (Overlaps(k,other.Key))
+                    throw new InvalidDataException(role+"의 "+KeyName(k)+" 키가 "+other.Value+"와 중복됩니다.");
+            used.Add(k,role);
+        }
+        static void Range(int n, int low, int high, string label)
+        {
+            if(n<low || n>high)
+                throw new InvalidDataException(label+" 값은 "+low+" ~ "+high+" 범위여야 합니다.");
+        }
+        // Slot zero is for programmatically added rows. Reserve all explicit rows before assigning it.
+        static T[] Rows<T>(IEnumerable<T> items, int count, Func<T,int> slot, string label) where T:class
+        {
+            var rows=new T[count];
+            var pending=new List<T>();
+            foreach (T item in items)
+            {
+                if (item==null) throw new InvalidDataException(label+" 항목이 비어 있습니다.");
+                int index=slot(item);
+                if (index==0) { pending.Add(item); continue; }
+                Range(index,1,count,label+" 행");
+                if (rows[index-1]!=null) throw new InvalidDataException(label+" "+index+"행이 중복됩니다.");
+                rows[index-1]=item;
+            }
+            foreach (T item in pending)
+            {
+                int index=Array.IndexOf(rows,null);
+                if (index<0) throw new InvalidDataException(label+"는 최대 "+count+"개입니다.");
+                rows[index]=item;
+            }
+            return rows;
+        }
+        KeyRule[] RuleRows() { return Rows(Rules.Concat(DisabledRules),9,r=>r.Slot,"동작 키"); }
+        internal KeySequence[] SequenceRows() { return Rows(Sequences,4,s=>s.Slot,"연속키"); }
+
+        internal void Validate()
+        {
+            if (string.IsNullOrWhiteSpace(Window) || Window.Length>512 || Window.Any(char.IsControl))
+                throw new InvalidDataException("대상 창 이름을 확인하세요.");
+            Range(MinPress,1,10000,"최소 누름 시간");
+            Range(MaxPress,MinPress,10000,"최대 누름 시간");
+            Range(ExtraStarts.Count,0,4,"추가 시작 키 개수");
+            Range(Stops.Count,1,12,"종료 키 개수");
+            Range(Pauses.Count,0,5,"일시 멈춤 키 개수");
+            var controls=new Dictionary<Keys,string>();
+            // A shared start/stop key toggles the run in legacy INPUT profiles.
+            CheckKey(Start,"시작 키 1",Stops.Contains(Start) ? null : controls);
+            for (int i=0;i<Stops.Count;i++) CheckKey(Stops[i],"종료 키 "+(i+1),controls);
+            for (int i=0;i<ExtraStarts.Count;i++) CheckKey(ExtraStarts[i],"시작 키 "+(i+2),controls);
+            for (int i=0;i<Pauses.Count;i++) CheckKey(Pauses[i],"일시 멈춤 키 "+(i+1),controls);
+            var sequences=SequenceRows();
+            for (int i=0;i<sequences.Length;i++)
+                if (sequences[i]!=null) CheckKey(sequences[i].Trigger,"연속키 "+(i+1)+" 실행 키");
+            var rows=RuleRows();
+            for (int i=0;i<rows.Length;i++)
+            {
+                KeyRule r=rows[i];
+                if (r==null) continue;
+                string label="동작 키 "+(i+1);
+                bool disabled=DisabledRules.Contains(r);
+                if (!disabled) CheckKey(r.Key,label);
+                else if (!IsSupported(r.Key) && !LegacyMouse(r.Key)) throw new InvalidDataException(label+"에 키보드 키를 지정하세요.");
+                Range(r.Interval,(disabled || r.Hold) ? 0 : 1,MaxTime,label+" 반복 시간");
+                Range(r.Delay,0,MaxTime,label+" 지연 시간");
+                Range(r.RandomMs,0,MaxTime,label+" 랜덤 시간");
+                Range(r.PressMs,0,10000,label+" 누름 시간");
+            }
+            for (int i=0;i<sequences.Length;i++)
+            {
+                KeySequence s=sequences[i];
+                if (s==null) continue;
+                string label="연속키 "+(i+1);
+                if (s.Type!=0 && s.Type!=2)throw new InvalidDataException(label+" 동작 타입은 반복 또는 해제만 가능합니다.");
+                Range(s.Steps.Count,1,32,label+" 단계 수");
+                for (int j=0;j<s.Steps.Count;j++)
+                {
+                    SequenceStep step=s.Steps[j];
+                    string row=label+"의 "+(j+1)+"단계";
+                    if (step==null) throw new InvalidDataException(row+"에 키를 지정하세요.");
+                    CheckKey(step.Key,row);
+                    Range(step.WaitMs,0,MaxTime,row+" 대기 시간");
+                }
+            }
+        }
+
+        // Read only the requested section. Never follow file paths in an INI.
+        static Dictionary<string, string> Section(string path, string name)
+        {
+            var entries = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            if (new FileInfo(path).Length > 256 * 1024)
+                throw new InvalidDataException("설정 파일이 너무 큽니다.");
+            bool read = false;
+            using (var reader = new StreamReader(path, new UTF8Encoding(false, true), true))
+            {
+                string line;
+                while ((line = reader.ReadLine()) != null)
+                {
+                    line = line.Trim();
+                    if (line.Length == 0 || line[0] == ';' || line[0] == '#') continue;
+                    if (line[0] == '[')
+                    {
+                        read = string.Equals(line, "[" + name + "]", StringComparison.OrdinalIgnoreCase);
+                        continue;
+                    }
+                    if (!read) continue;
+                    int eq = line.IndexOf('=');
+                    if (eq < 1) throw new InvalidDataException("잘못된 설정 줄이 있습니다.");
+                    string key = line.Substring(0, eq).Trim();
+                    if (entries.ContainsKey(key)) throw new InvalidDataException("중복 설정 항목이 있습니다.");
+                    entries.Add(key, line.Substring(eq + 1).Trim());
+                }
+            }
+            return entries;
+        }
+
+        static string Get(Dictionary<string, string> data, string key)
+        {
+            string value;
+            return data.TryGetValue(key, out value) ? value : "";
+        }
+
+        static int Number(Dictionary<string, string> data, string key, int low, int high, int fallback)
+        {
+            int n;
+            if (!data.ContainsKey(key)) return fallback;
+            if (!int.TryParse(data[key], NumberStyles.None, CultureInfo.InvariantCulture, out n)
+                || n < low || n > high)
+                throw new InvalidDataException(key + " 값은 " + low + " ~ " + high + " 범위여야 합니다.");
+            return n;
+        }
+
+        static void CheckLegacyOptions(Dictionary<string,string> data, List<string> omitted)
+        {
+            bool boost=false, area=false, logout=false;
+            foreach (var entry in data)
+            {
+                string key = entry.Key.ToUpperInvariant();
+                if (entry.Value.Length == 0) continue;
+                if (key.StartsWith("KEYBOOST") || key.StartsWith("KEYSKILLBOOST")
+                    || ((key.StartsWith("CHECKSTARTBOOST") || key.StartsWith("TIMESKILLBOOST") ||
+                        key.StartsWith("TIMESKILLRANDOMBOOST")) && entry.Value!="0"))
+                { boost=true; continue; }
+                if (key.StartsWith("CLICKPASS")) { area=true; continue; }
+                if (key=="ENABLELOGOUT" && entry.Value!="0") { logout=true; continue; }
+                if (key.StartsWith("KEY") && !Regex.IsMatch(key, @"^KEY(START|SKILL[1-9]|STOP(0[1-9]|1[0-2])|PAUSE[1-5])$"))
+                    throw new InvalidDataException("지원하지 않는 키 설정입니다. " + entry.Key);
+            }
+            if (boost) omitted.Add("단일 키 제외");
+            if (area) omitted.Add("마우스 영역 제외");
+            if (logout) omitted.Add("자동 로그아웃 제외");
+        }
+
+        static Keys Fallback(Profile p, Keys preferred)
+        {
+            // Preserve all existing keyboard controls before choosing a replacement.
+            var used=p.Stops.Concat(p.Pauses).Concat(p.StartKeys);
+            if (!used.Contains(preferred)) return preferred;
+            for (Keys k=Keys.F1;k<=Keys.F24;k++) if (!used.Contains(k)) return k;
+            throw new InvalidDataException("마우스 대신 사용할 키보드 단축키를 지정하세요.");
+        }
+
+        internal static Profile Read(string path)
+        {
+            path=Path.GetFullPath(path);
+            var d=Section(path,"SETTING");
+            var ext=Section(path,"KeyWindow");
+            var omitted=new List<string>();
+            CheckLegacyOptions(d,omitted);
+            var p=new Profile { Name=Path.GetFileNameWithoutExtension(path), Window=Get(d,"Window"), IsLegacy=ext.Count==0 };
+            if (p.Window.Length==0 || Get(d,"KeyStart").Length==0)
+                throw new InvalidDataException("대상 창과 시작 키가 지정된 INPUT 설정 파일이 필요합니다.");
+            if (p.IsLegacy)
+            {
+                string system=Path.Combine(Path.GetDirectoryName(path),"INPUT.ini");
+                if (File.Exists(system))
+                {
+                    var sys=Section(system,"SYSTEM");
+                    p.MinPress=Number(sys,"KeyUpDelayMin",1,10000,p.MinPress);
+                    p.MaxPress=Number(sys,"KeyUpDelayMax",p.MinPress,10000,Math.Max(p.MaxPress,p.MinPress));
+                }
+            }
+            else
+            {
+                if (Get(ext,"FormatVersion")!="1")
+                    throw new InvalidDataException("지원하지 않는 KeyWindow 파일 버전입니다.");
+                foreach (var entry in ext)
+                    if (!Regex.IsMatch(entry.Key.ToUpperInvariant(),@"^(FORMATVERSION|MINPRESS|MAXPRESS|BACKGROUNDTRIGGERS|EXTRASTART[2-5]|TRIGGER[1-4]|SEQUENCETYPE[1-4]|STEPS[1-4]|PRESSMS[1-9])$"))
+                        throw new InvalidDataException("알 수 없는 KeyWindow 설정입니다. "+entry.Key);
+                p.MinPress=Number(ext,"MinPress",1,10000,p.MinPress);
+                p.MaxPress=Number(ext,"MaxPress",p.MinPress,10000,Math.Max(p.MaxPress,p.MinPress));
+                p.BackgroundTriggers=Number(ext,"BackgroundTriggers",0,1,0)==1;
+                for (int i=2;i<=5;i++)
+                {
+                    string start=Get(ext,"ExtraStart"+i);
+                    if (start!="") p.ExtraStarts.Add(ParseKey(start));
+                }
+                for (int i=1;i<=4;i++)
+                {
+                    string trigger=Get(ext,"Trigger"+i), steps=Get(ext,"Steps"+i);
+                    int type=Number(ext,"SequenceType"+i,0,2,0);
+                    // Keep the original wire values. Never turn a retired hold into an endless loop.
+                    if (type==1){type=2;p.ConvertedSequenceHold=true;}
+                    if (trigger=="" && steps=="" && type==0) continue;
+                    if (trigger=="" || steps=="") throw new InvalidDataException("연속키 "+i+"의 실행 키와 단계를 모두 지정하세요.");
+                    var seq=new KeySequence { Slot=i, Type=type, Trigger=ParseKey(trigger) };
+                    foreach (string token in steps.Split(','))
+                    {
+                        int ms;
+                        string[] pair=token.Split(':');
+                        if (pair.Length!=2 || !int.TryParse(pair[1].Trim(),NumberStyles.None,Inv,out ms))
+                            throw new InvalidDataException("연속키 "+i+"의 단계 형식을 확인하세요.");
+                        seq.Steps.Add(new SequenceStep { Key=ParseKey(pair[0]), WaitMs=ms });
+                    }
+                    p.Sequences.Add(seq);
+                }
+            }
+            p.Start=ParseKey(d["KeyStart"]);
+            for (int i=1;i<=12;i++)
+            {
+                string stop=Get(d,"KeyStop"+i.ToString("00",Inv));
+                if (stop!="") p.Stops.Add(ParseKey(stop));
+            }
+            for (int i=1;i<=5;i++)
+            {
+                string pause=Get(d,"KeyPause"+i);
+                if (pause!="") p.Pauses.Add(ParseKey(pause));
+            }
+            if (p.IsLegacy)
+            {
+                int skippedStops=p.Stops.RemoveAll(LegacyMouse);
+                int skippedPauses=p.Pauses.RemoveAll(LegacyMouse);
+                if (LegacyMouse(p.Start))
+                {
+                    p.Start=Fallback(p,Keys.F1);
+                    omitted.Add("마우스 시작 키를 "+KeyName(p.Start)+"로 변경");
+                }
+                if (skippedStops>0 && p.Stops.Count==0)
+                {
+                    p.Stops.Add(Fallback(p,Keys.F2));
+                    omitted.Add("마우스 종료 키를 "+KeyName(p.Stops[0])+"로 변경");
+                }
+                else if (skippedStops>0) omitted.Add("마우스 종료 키 제외");
+                if (skippedPauses>0) omitted.Add("마우스 일시 멈춤 키 제외");
+            }
+            p.RandomEnabled=Number(d,"UseRandom",0,1,0)==1;
+            for (int i=1;i<=9;i++)
+            {
+                string value=Get(d,"KeySkill"+i);
+                if (value=="") continue;
+                int type=Number(d,"TypeSkill"+i,0,2,0);
+                var r=new KeyRule {
+                    Slot=i, Key=ParseKey(value), Hold=type==1, Pause=Number(d,"SkipSkill"+i,0,1,0)==1,
+                    Interval=Number(d,"TimeSkill"+i,0,MaxTime,0), Delay=Number(d,"TimeSkillDelay"+i,0,MaxTime,0),
+                    RandomMs=Number(d,"TimeSkillRandom"+i,0,MaxTime,0), PressMs=Number(ext,"PressMs"+i,0,10000,0)
+                };
+                if (type!=2 && p.IsLegacy && LegacyMouse(r.Key))
+                {
+                    type=2;
+                    omitted.Add("마우스 동작 "+i+"행을 ‘아무것도 안함’으로 변경");
+                }
+                if (type==2) p.DisabledRules.Add(r);
+                else p.Rules.Add(r);
+            }
+            if (omitted.Count>0)
+            {
+                p.ImportWarning=string.Join(", ",omitted)+". 원본을 보존하려면 다른 이름으로 저장하세요.";
+                p.IsLegacy=true;
+            }
+            p.Validate();
+            return p;
+        }
+
+        static string Flag(bool enabled) { return enabled ? "1" : "0"; }
+        string Serialize()
+        {
+            var data=new StringBuilder();
+            var rows=RuleRows();
+            for (int i=0;i<rows.Length;i++) if (rows[i]==null) rows[i]=new KeyRule();
+            // Match the original INPUT [SETTING] order, blank entries and numeric defaults.
+            Action<string,int,Func<int,string>> lines=delegate(string name,int count,Func<int,string> value) {
+                for (int n=1;n<=count;n++) data.AppendLine(name+n.ToString(Inv)+"="+value(n-1));
+            };
+            data.AppendLine();
+            data.AppendLine("[SETTING]");
+            data.AppendLine("EnableLogOut=0");
+            lines("KeySkillBoost",4,i=>"");
+            lines("KeySkill",9,i=>KeyCode(rows[i].Key));
+            data.AppendLine("KeyStart="+KeyCode(Start));
+            lines("KeyPause",5,i=>KeyCode(Pauses.ElementAtOrDefault(i)));
+            for(int i=1;i<=12;i++) data.AppendLine("KeyStop"+i.ToString("00",Inv)+"="+KeyCode(Stops.ElementAtOrDefault(i-1)));
+            lines("KeyBoost",4,i=>"");
+            lines("SkipSkill",9,i=>Flag(rows[i].Pause));
+            lines("CheckStartBoost",4,i=>"0");
+            lines("TimeSkillBoost",4,i=>"0");
+            lines("TimeSkill",9,i=>rows[i].Interval.ToString(Inv));
+            lines("TimeSkillDelay",9,i=>rows[i].Delay.ToString(Inv));
+            lines("TimeSkillRandomBoost",4,i=>"0");
+            lines("TimeSkillRandom",9,i=>rows[i].RandomMs.ToString(Inv));
+            lines("TypeSkill",9,i=>DisabledRules.Contains(rows[i]) ? "2" : Flag(rows[i].Hold));
+            lines("ClickPass",20,i=>"");
+            data.AppendLine("UseRandom="+Flag(RandomEnabled));
+            data.AppendLine("Window="+Window.Trim());
+            data.AppendLine();
+            data.AppendLine("[KeyWindow]");
+            data.AppendLine("FormatVersion=1");
+            data.AppendLine("MinPress="+MinPress.ToString(Inv));
+            data.AppendLine("MaxPress="+MaxPress.ToString(Inv));
+            data.AppendLine("BackgroundTriggers="+Flag(BackgroundTriggers));
+            for (int i=0;i<ExtraStarts.Count;i++)
+                data.AppendLine("ExtraStart"+(i+2).ToString(Inv)+"="+KeyCode(ExtraStarts[i]));
+            for (int i=1;i<=rows.Length;i++)
+                if (rows[i-1].PressMs!=0)
+                    data.AppendLine("PressMs"+i+"="+rows[i-1].PressMs.ToString(Inv));
+            var sequences=SequenceRows();
+            for (int i=1;i<=sequences.Length;i++)
+            {
+                KeySequence s=sequences[i-1];
+                if (s==null) continue;
+                data.AppendLine("Trigger"+i+"="+KeyCode(s.Trigger));
+                data.AppendLine("SequenceType"+i+"="+s.Type.ToString(Inv));
+                data.AppendLine("Steps"+i+"="+string.Join(",",s.Steps.Select(step=>KeyCode(step.Key)+":"+step.WaitMs.ToString(Inv))));
+            }
+            return data.ToString();
+        }
+
+        internal void Save(string path)
+        {
+            Validate();
+            path=Path.GetFullPath(path);
+            if (!string.Equals(Path.GetExtension(path),".ini",StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("확장자가 .ini인 파일을 지정하세요.");
+            if (string.Equals(Path.GetFileName(path),"INPUT.ini",StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("기존 INPUT의 시스템 설정 파일은 덮어쓸 수 없습니다. 다른 이름을 지정하세요.");
+            bool replace=File.Exists(path);
+            if (replace && new FileInfo(path).Length!=0)
+            {
+                // Do not silently discard unsupported legacy options in an existing destination.
+                var existing=Section(path,"SETTING");
+                if (existing.Count==0 || Section(path,"SYSTEM").Count>0)
+                    throw new InvalidDataException("키 프로필이 아닌 설정 파일입니다. 다른 이름을 지정하세요.");
+                if (Read(path).ImportWarning!=null)
+                    throw new InvalidDataException("지원하지 않는 기능이 있는 원본은 덮어쓸 수 없습니다. 다른 이름으로 저장하세요.");
+            }
+            string temp=Path.Combine(Path.GetDirectoryName(path),".KeyWindow-"+Guid.NewGuid().ToString("N")+".tmp");
+            bool created=false;
+            try
+            {
+                using (var file=new FileStream(temp,FileMode.CreateNew,FileAccess.Write,FileShare.None))
+                {
+                    created=true;
+                    using (var writer=new StreamWriter(file,Encoding.Unicode))
+                    {
+                        writer.Write(Serialize());
+                        writer.Flush();
+                        file.Flush(true);
+                    }
+                }
+                if (replace) File.Replace(temp,path,null);
+                else File.Move(temp,path);
+            }
+            finally { if (created && File.Exists(temp)) File.Delete(temp); }
+            Name=Path.GetFileNameWithoutExtension(path);
+            IsLegacy=false;
+            ImportWarning=null;
+        }
+    }
+}
