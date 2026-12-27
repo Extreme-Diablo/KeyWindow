@@ -51,6 +51,8 @@ namespace KeyWindow
                 Check(Get<DiagnosticsForm>(form,"diagnostics")==null,"Diagnostics are lazy before the tray command");
                 command.PerformClick();
                 var view=Get<DiagnosticsForm>(form,"diagnostics");
+                string title="실행 상태 진단 · KeyWindow "+BuildVersion.Number;
+                Check(view.Text==title,"Diagnostics title displays the current build version before binding");
                 Check(view.Visible && view.Owner==form && Get<Timer>(view,"refresh").Enabled &&
                     view.WindowName.Text=="대상 미지정" && view.Response.Text=="확인할 창 없음" &&
                     view.Error.Text=="이전 오류 없음" && view.StopReason.Text=="중지 기록 없음" &&
@@ -79,6 +81,7 @@ namespace KeyWindow
                 var message=Message.Create(form.Handle,0x100,new IntPtr((int)Keys.D),IntPtr.Zero);
                 Check((bool)Call(form,"ProcessCmdKey",message,Keys.Control|Keys.D),"Helper shortcut opens diagnostics");
                 view=Get<DiagnosticsForm>(form,"diagnostics");
+                Check(view.Text==title,"Diagnostics retain the running version when reopened with Ctrl+D");
                 Check(view.StopReason.Text.Contains("F2") && view.Error.Text=="이전 오류 없음" &&
                     view.Schedule.Text=="예약 없음","A stop while closed is retained separately from errors");
                 Tick(form,80);Tick(form,90,Keys.F1);

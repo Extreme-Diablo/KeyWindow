@@ -79,7 +79,7 @@ namespace KeyWindow
 
         internal DiagnosticsForm(MainForm owner,Action<DiagnosticsForm> update)
         {
-            Text="실행 상태 진단";
+            Text="실행 상태 진단 · KeyWindow "+Application.ProductVersion;
             ShowInTaskbar=false;
             MinimizeBox=false;
             Rectangle work=Screen.FromControl(owner).WorkingArea;
