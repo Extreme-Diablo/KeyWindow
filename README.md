@@ -166,7 +166,7 @@ Steps1=A:300,B:500
 <a id="version"></a>
 ## 버전과 빌드
 
-`main`에 푸시하면 [자동 배포](https://github.com/Extreme-Diablo/KeyWindow/actions/workflows/release.yml)가 Windows에서 빌드와 테스트를 진행합니다. 검증을 통과하면 EXE 버전으로 릴리스를 만들고, 같은 버전이면 기존 릴리스의 ZIP을 교체합니다. 해당 버전의 태그는 최초 배포 커밋에 유지되며 최신 ZIP의 빌드 커밋과 SHA-256은 릴리스 설명에서 확인할 수 있습니다.
+릴리스는 EXE 버전별로 하나씩 관리합니다. 같은 버전의 ZIP을 교체해도 태그는 최초 배포 커밋에 유지됩니다. 현재 ZIP의 빌드 커밋과 SHA-256은 릴리스 설명에서 확인할 수 있습니다.
 
 ZIP에는 `KeyWindow.exe`, `README.md`, `assets`의 아이콘과 이미지, `ini/연속키 예제.ini`만 포함합니다. 개인 설정, 창 위치, 로그는 포함하지 않습니다.
 
