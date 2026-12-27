@@ -11,19 +11,8 @@ namespace KeyWindow
     internal sealed class KeyField : Control
     {
         Keys value;
-        bool armed,hover,globalStop;
+        bool armed,hover;
         ToolTip helpTip;
-        internal bool GlobalStop
-        {
-            get {return globalStop;}
-            set {
-                if(globalStop==value)return;
-                globalStop=value;
-                AccessibleDescription=value ? "다른 창에서도 작동하는 전역 종료 키" : null;
-                RefreshHelp();
-                Invalidate();
-            }
-        }
         internal event EventHandler Edited;
         internal Func<Keys,bool> AcceptKey;
         internal Keys Value
@@ -58,7 +47,7 @@ namespace KeyWindow
         void RefreshHelp()
         {
             if(helpTip==null)return;
-            string hint=globalStop ? AccessibleDescription : "클릭 후 원하는 키를 누르세요. × 또는 우클릭으로 지웁니다.";
+            const string hint="클릭 후 원하는 키를 누르세요. × 또는 우클릭으로 지웁니다.";
             helpTip.SetToolTip(this,value==Keys.None ? hint : Profile.FullKeyName(value)+"  ·  "+hint);
         }
         const int ClearWidth=20;
@@ -73,8 +62,7 @@ namespace KeyWindow
             if(clear)
                 TextRenderer.DrawText(e.Graphics,"×",Font,new Rectangle(Width-ClearWidth,0,ClearWidth,Height),
                     Color.LightGray,TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter|TextFormatFlags.NoPadding);
-            if(globalStop)ControlPaint.DrawBorder(e.Graphics,ClientRectangle,Color.FromArgb(255,99,99),ButtonBorderStyle.Solid);
-            else if(Focused)ControlPaint.DrawBorder(e.Graphics,ClientRectangle,armed ? Surface.Accent : Color.Silver,ButtonBorderStyle.Solid);
+            if(Focused)ControlPaint.DrawBorder(e.Graphics,ClientRectangle,armed ? Surface.Accent : Color.Silver,ButtonBorderStyle.Solid);
         }
         protected override void OnMouseEnter(EventArgs e){base.OnMouseEnter(e);hover=true;Invalidate();}
         protected override void OnMouseLeave(EventArgs e){base.OnMouseLeave(e);hover=false;Invalidate();}

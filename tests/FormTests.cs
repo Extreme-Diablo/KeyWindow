@@ -120,8 +120,8 @@ namespace KeyWindow
                         Sample(m,now+20,true,key);
                         var engine=Get<Engine>(m,"engine");
                         Expect(engine!=null && engine.Running && engine.FourHeld && Held(receiver).Contains("4"),key+" starts the normal run");
-                        Sample(m,now+40,false,Keys.F2);
-                        Expect(!engine.Running && Held(receiver)=="—",key+" run releases all keys on global stop");
+                        Sample(m,now+40,true,Keys.F2);
+                        Expect(!engine.Running && Held(receiver)=="—",key+" run releases all keys on a foreground stop");
                         now+=200;
                     }
                 }
@@ -151,7 +151,11 @@ namespace KeyWindow
                 Sample(m,260,true);
                 Expect(Held(receiver)=="4" && engine.FourCount==2,"Resume D4");
                 Sample(m,270,false,Keys.F2);
-                Expect(!engine.Running && Held(receiver)=="—","F2 releases from another app");
+                Expect(engine.Running && Held(receiver)=="4","F2 in another app leaves the run and held key intact");
+                Sample(m,275,true,Keys.F2);Sample(m,280,true,Keys.F2);
+                Expect(engine.Running && Held(receiver)=="4","F2 held across focus return cannot stop the run");
+                Sample(m,285,true);Sample(m,290,true,Keys.F2);
+                Expect(!engine.Running && Held(receiver)=="—","A fresh F2 press in the target releases all keys");
                 Sample(m,300,true);Sample(m,315,true,Keys.F1);Sample(m,330,true,Keys.T);
                 Expect(!Get<Engine>(m,"engine").Running && Held(receiver)=="—","Other stop works in target");
                 m.Display(Profile.Empty(),null);
@@ -212,14 +216,22 @@ namespace KeyWindow
                 Expect(engine.Running && !engine.SequenceOnly && engine.SequenceCount==1 && Held(receiver).Contains("F2") && Held(receiver).Contains("A"),"Reassigned start and sequence run together");
                 Draw(m,"running");
                 Sample(m,630,false);Sample(m,645,false,Keys.F5,Keys.F2);
-                Expect(engine.Running && engine.SequenceCount==1,"Background typing cannot toggle by default and F2 is no longer global");
+                Expect(engine.Running && engine.SequenceCount==1,"Background typing cannot toggle by default or stop a remapped run");
                 Sample(m,660,false,Keys.F8);
-                Expect(!engine.Running && Held(receiver)=="—","Custom global stop releases all");
+                Expect(engine.Running && engine.SequenceCount==1 && Held(receiver).Contains("F2"),
+                    "A custom stop key in another app cannot stop regular input or a sequence");
+                Sample(m,665,true,Keys.F8);Sample(m,670,true,Keys.F8);
+                Expect(engine.Running && engine.SequenceCount==1,"Held custom stop stays ignored after focus returns");
+                Sample(m,675,true);Sample(m,680,true,Keys.F8);
+                Expect(!engine.Running && Held(receiver)=="—","Custom stop releases all on a fresh foreground press");
                 Get<CheckBox>(m,"background").Checked=true;
                 Sample(m,700,true);Sample(m,715,true,Keys.F7);Sample(m,730,false);Sample(m,745,false,Keys.F6);
                 Expect(Get<Engine>(m,"engine").SequenceCount==1,"Opt-in foreground-independent trigger during normal run");
                 Sample(m,760,false);Sample(m,775,false,Keys.F8);
-                Expect(Held(receiver)=="—","Background release and stop");
+                Expect(Get<Engine>(m,"engine").SequenceCount==1 && Held(receiver).Contains("F2"),
+                    "Background sequence opt-in does not enable background stop keys");
+                Sample(m,780,true);Sample(m,790,true,Keys.F8);
+                Expect(!Get<Engine>(m,"engine").Running && Held(receiver)=="—","Foreground stop also clears the background-triggered sequence");
                 Sample(m,800,true);Sample(m,815,true,Keys.F5);
                 engine=Get<Engine>(m,"engine");
                 Sample(m,830,true,Keys.F7);
@@ -232,7 +244,11 @@ namespace KeyWindow
                 m.Display(p,null);Bind(m,receiver);
                 Sample(m,900,true);Sample(m,920,true,Keys.Oem3);Sample(m,940,true,Keys.Oem3);
                 Expect(Get<Engine>(m,"engine").Running,"Shared start/stop key starts without auto-stop while held");
-                Sample(m,950,true);Sample(m,970,true,Keys.Oem3);
+                Sample(m,950,false);Sample(m,960,false,Keys.Oem3);
+                Sample(m,970,true,Keys.Oem3);Sample(m,990,true,Keys.Oem3);
+                Expect(Get<Engine>(m,"engine").Running && Held(receiver).Contains("F2"),
+                    "Shared start/stop key held from another app cannot stop the run");
+                Sample(m,1005,true);Sample(m,1020,true,Keys.Oem3);
                 Expect(!Get<Engine>(m,"engine").Running && Held(receiver)=="—","Shared start/stop key stops on the next press");
             }
         }

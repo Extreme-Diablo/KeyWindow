@@ -57,13 +57,12 @@ namespace KeyWindow
                 foreach(var rule in profile.Rules)rule.PressMs=50;
                 form.Display(profile,null);
                 var stops=Field<KeyField[]>(form,"stops");
-                Check(stops[0].GlobalStop && stops.Count(k=>k.GlobalStop)==1 &&
-                    stops.All(k=>k.Width==stops[0].Width),"First assigned stop is marked in a full-width field");
+                Check(stops.All(k=>k.Width==stops[0].Width && string.IsNullOrEmpty(k.AccessibleDescription)),
+                    "All stop fields have the same appearance and scope");
                 stops[0].Value=Keys.None;
-                Check(stops[1].GlobalStop && stops.Count(k=>k.GlobalStop)==1 && form.ReadEditor().Stops[0]==stops[1].Value,
-                    "Clearing the first stop moves the global marker to the next assigned key");
+                Check(form.ReadEditor().Stops.SequenceEqual(new[]{Keys.T}),"Clearing F2 leaves T as the only stop");
                 stops[0].Value=Keys.F2;
-                Check(stops[0].GlobalStop && !stops[1].GlobalStop,"Restoring the first key moves the marker back");
+                Check(form.ReadEditor().Stops.SequenceEqual(new[]{Keys.F2,Keys.T}),"Restoring F2 preserves both stop keys");
                 Bind(form,receiver);
                 var state=Field<Label>(form,"state");
                 var meter=Field<Label>(form,"meter");
@@ -99,9 +98,21 @@ namespace KeyWindow
                 for(int t=600;t<=5800;t+=100)Sample(form,start+t,true);
                 Check(engine.Count>second && noPressCounts(),"Repeating for five seconds leaves the status free of press counts");
                 Sample(form,start+5820,false,Keys.F2);
+                Check(engine.Running && meter.Text.Contains("비활성") && !Released(receiver),
+                    "F2 outside the target leaves the active status and held key intact");
+                Sample(form,start+5840,true);
+                Sample(form,start+5860,true,Keys.F2);
                 Check(!engine.Running && Released(receiver) && state.Text=="준비" &&
-                    meter.Text.Contains("테스트") && meter.Text.Contains("비활성") && noPressCounts(),
-                    "Global stop immediately shows the inactive bound receiver without a final press total");
+                    meter.Text.Contains("테스트") && !meter.Text.Contains("비활성") && noPressCounts(),
+                    "A foreground stop shows the bound receiver without a final press total");
+                Sample(form,start+5880,true);
+                Sample(form,start+5900,true,Keys.F1);
+                Sample(form,start+5920,false);
+                var button=Field<Button>(form,"run");
+                typeof(Button).GetMethod("OnClick",Private).Invoke(button,new object[]{EventArgs.Empty});
+                Application.DoEvents();
+                Check(!Active(form) && Released(receiver) && state.Text=="준비",
+                    "The helper stop button still works while the target is in the background");
             }
         }
         static void TestAimStatus()
@@ -128,7 +139,7 @@ namespace KeyWindow
                     Check(text.Contains("시작 좌표 (1024, 567)") && text.Contains("좌표 전달 3회") && !text.Contains("누름"),
                         "Aim status shows the starting coordinates and transfer count without key counts");
                 }finally{aim.SetValue(form,null);}
-                Sample(form,40,false,Keys.F2);
+                Sample(form,40,true,Keys.F2);
             }
         }
         static void TestTransientTitle()
@@ -199,9 +210,16 @@ namespace KeyWindow
                 long size=LogSize(log);
                 for(int i=1;i<=200;i++)Sample(form,860+i*100,true);
                 Check(Active(form) && LogSize(log)==size,"Repeated output without transitions adds no log entries");
-                Sample(form,21000,false,Keys.F2);
+                bool readStop=false;
+                form.SampleControls(false,k=>{if(profile.Stops.Contains(k))readStop=true;return true;},21000);
+                Check(!readStop && Active(form),"Stop keys are not polled while another app has focus");
+                Sample(form,21030,true,Keys.F2);
+                Sample(form,21060,true,Keys.F2);
+                Check(Active(form),"A stop held on focus return must be released first");
+                Sample(form,21090,true);
+                Sample(form,21120,true,Keys.F2);
                 Check(!Active(form) && Released(receiver) && Field<Target>(form,"target")==target,
-                    "Global stop releases input and keeps the binding");
+                    "Foreground stop releases input and keeps the binding");
 
                 Sample(form,21200,true);
                 Sample(form,21220,true,Keys.F1);
@@ -257,7 +275,7 @@ namespace KeyWindow
                 entries.Append(text);
             }
             var lines=entries.ToString().Split(new[]{'\n'},StringSplitOptions.RemoveEmptyEntries);
-            Check(lines.Any(s=>s.Contains("[시작]")) && lines.Any(s=>s.Contains("[중지]") && s.Contains("F2")) &&
+            Check(lines.Any(s=>s.Contains("[시작]")) && lines.Count(s=>s.Contains("[중지]") && s.Contains("F2"))==1 &&
                 lines.Any(s=>s.Contains("[오류]") && s.Contains(reason)),"Stop key and original Korean error survive restart");
             Check(lines.Count(s=>s.Contains("[일시정지]"))==1 && lines.Count(s=>s.Contains("[재개]"))==1,
                 "Pause/resume are logged only on transitions");

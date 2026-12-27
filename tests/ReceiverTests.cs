@@ -81,8 +81,12 @@ namespace KeyWindow
                 Draw(r);
                 Sample(m,1200,Keys.F7);
                 Expect(status[3].Text=="준비" && status[0].Text.Contains("반복 중"),"Toggling a row off clears only its own progress");
-                Sample(m,1210,Keys.F2);
-                Expect(status[0].Text=="준비" && held.Text=="—","Global stop clears progress and releases the keys");
+                m.SampleControls(false,k=>k==Keys.F2,1210);
+                Application.DoEvents();
+                Expect(status[0].Text.Contains("반복 중") && Get<Engine>(m,"engine").Running,
+                    "A standalone sequence ignores F2 outside the receiver");
+                Sample(m,1220);Sample(m,1230,Keys.F2);
+                Expect(status[0].Text=="준비" && held.Text=="—","F2 in the receiver clears progress and releases the keys");
                 Get<Choice[]>(m,"modes")[0].SelectedIndex=1;
                 Expect(status[0].Text=="해제" && preview[0].Text.Contains("B"),"Receiver reflects editor changes without reopening");
                 Get<KeyField[]>(m,"triggers")[0].Value=Keys.None;

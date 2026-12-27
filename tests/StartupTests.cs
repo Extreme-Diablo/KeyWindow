@@ -73,7 +73,13 @@ namespace KeyWindow
                 Check(Field<Engine>(f,"engine").Running && r.Downs>0,"Fresh start press reaches the bound test window");
                 f.SampleControls(false,k=>k==Keys.F2,200);
                 Application.DoEvents();
-                Check(r.Downs==r.Ups && !r.Activated,"All keys released on global stop");
+                Check(Field<Engine>(f,"engine").Running && r.Downs>r.Ups && !r.Activated,
+                      "An automatically bound target ignores F2 in another app");
+                f.SampleControls(true,k=>false,220);
+                f.SampleControls(true,k=>k==Keys.F2,240);
+                Application.DoEvents();
+                Check(!Field<Engine>(f,"engine").Running && r.Downs==r.Ups && !r.Activated,
+                      "Fresh F2 in the bound window releases all keys without changing focus");
                 f.Display(Profile.Empty(),null);
                 f.SampleControls(true,k=>false,400);
                 Check(calls==1 && Field<Target>(f,"target")==null && !Field<Button>(f,"run").Enabled,

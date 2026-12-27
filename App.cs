@@ -464,7 +464,6 @@ namespace KeyWindow
                 start.Value=p.Start;
                 for(int i=0;i<extraStarts.Length;i++)extraStarts[i].Value=p.ExtraStarts.ElementAtOrDefault(i);
                 for(int i=0;i<stops.Length;i++)stops[i].Value=p.Stops.ElementAtOrDefault(i);
-                MarkGlobalStop();
                 for(int i=0;i<pauses.Length;i++)pauses[i].Value=p.Pauses.ElementAtOrDefault(i);
                 var all=p.Rules.Concat(p.DisabledRules).ToArray();
                 for(int i=0;i<rules.Length;i++){
@@ -508,15 +507,9 @@ namespace KeyWindow
             p.Validate();
             return p;
         }
-        void MarkGlobalStop()
-        {
-            var first=stops.FirstOrDefault(field=>field.Value!=Keys.None);
-            foreach(var field in stops)field.GlobalStop=field==first;
-        }
         void Changed(object sender,EventArgs args)
         {
             if(painting || Active)return;
-            if(sender is KeyField)MarkGlobalStop();
             if(!dirty)activity.Write("설정 변경","현재 프로필 편집");
             dirty=true;
             if(sender==window && target!=null && !target.Demo)ResetBinding("대상 프로그램 변경");
@@ -527,7 +520,7 @@ namespace KeyWindow
             try{
                 profile=ReadEditor();
                 valid=true;invalid=null;
-                SetNote("설정을 적용했습니다. 첫 번째 종료 키 "+KeyName(profile.Stops[0])+"는 다른 창에서도 작동합니다.",false);
+                SetNote("설정을 적용했습니다. 종료 키는 지정한 게임 창이나 테스트 창이 활성 상태일 때만 작동합니다.",false);
             }catch(InvalidDataException e){
                 valid=false;invalid=e.Message;
                 SetNote(invalid,true);
@@ -824,27 +817,35 @@ namespace KeyWindow
                 bool sameContext=sampled && previousForeground==foreground;
                 bool focusChanged=sampled && !sameContext;
                 bool refresh=!sameContext;
-                Keys startKey=Keys.None;
+                Keys startKey=Keys.None,stopKey=Keys.None;
                 var down=new HashSet<Keys>();
-                foreach(var key in profile.StartKeys){
-                    if(!held(key))continue;
-                    down.Add(key);
-                    if(foreground && sameContext && !pressed.Contains(key))startKey=key;
+                // On focus return, remember held keys without treating them as new presses.
+                // The background option applies only to sequence triggers.
+                if(foreground){
+                    foreach(var key in profile.StartKeys){
+                        if(!held(key))continue;
+                        down.Add(key);
+                        if(sameContext && !pressed.Contains(key))startKey=key;
+                    }
+                    foreach(var key in profile.Stops){
+                        // Older INPUT profiles can share the primary start and stop key.
+                        if(key==profile.Start){
+                            if(!Active || !down.Contains(key))continue;
+                        }else{
+                            if(!held(key))continue;
+                            down.Add(key);
+                        }
+                        if(sameContext && !pressed.Contains(key) && stopKey==Keys.None)stopKey=key;
+                    }
                 }
                 foreach(var s in profile.Sequences)
                     if(s.Type==0 && canTrigger && held(s.Trigger))down.Add(s.Trigger);
                 var last=new HashSet<Keys>(pressed);
                 pressed.Clear();pressed.UnionWith(down);
                 previousForeground=foreground;sampled=true;
-                Keys stopKey=Keys.None;
-                for(int i=0;i<profile.Stops.Count;i++){
-                    var key=profile.Stops[i];
-                    if(i!=0 && !foreground)break;
-                    if(key==profile.Start && (!Active || last.Contains(key)))continue;
-                    if(held(key)){stopKey=key;break;}
-                }
                 bool pause=foreground && profile.Pauses.Any(held);
-                if(stopKey!=Keys.None){
+                // Focus can change between polling the window and reading the keyboard.
+                if(stopKey!=Keys.None && (!target.IsGame || target.Foreground)){
                     if(Active)Stop(KeyName(stopKey)+" 키로 중지했습니다.");
                     else if(refresh)UpdateView();
                     return;
