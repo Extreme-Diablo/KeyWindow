@@ -47,6 +47,8 @@ namespace KeyWindow
             using(var form=Launch(state))
             {
                 Check(DefaultLoaded(form),"First launch uses the default profile without a target");
+                Field<CheckBox>(form,"autoPark").Checked=true;
+                Field<Choice>(form,"parkMode").SelectedIndex=1;
                 var area=Screen.PrimaryScreen.WorkingArea;
                 expected=new Point(area.X+Math.Min(32,Math.Max(0,area.Width-form.Width)),
                                    area.Y+Math.Min(48,Math.Max(0,area.Height-form.Height)));
@@ -63,6 +65,8 @@ namespace KeyWindow
             using(var form=Launch(state))
             {
                 Check(Near(form.Location,expected),"Restore the closed window location");
+                Check(Field<CheckBox>(form,"autoPark").Checked && Field<Choice>(form,"parkMode").SelectedIndex==1,
+                    "Restore the automatic minimization checkbox and selected method together");
                 Check(form.Text==Path.GetFileNameWithoutExtension(first) && form.ReadEditor().Start==Keys.F8,
                     "Restore Unicode INI path with dots, spaces and equals sign");
                 Check(Field<Target>(form,"target")==null && Field<Engine>(form,"engine")==null &&
@@ -138,9 +142,21 @@ namespace KeyWindow
                 File.WriteAllLines(state,new[]{"KeyWindow/1","-125","34",ini});
                 var session=WindowSession.Read(state);
                 Check(session.LastIni==ini,"Read legacy absolute INI path");
+                Check(!session.AutoPark && !session.NativeMinimize,"Four-line state defaults to off-screen mode with automation off");
                 session.Save(state);
                 Check(File.ReadAllLines(state).SequenceEqual(new[]{"KeyWindow/1","-125","34",relative}) &&
                     original.SequenceEqual(File.ReadAllBytes(ini)),"Migrate to a relative path without changing position or INI");
+                var disabled=File.ReadAllBytes(state);
+                session.AutoPark=true;
+                session.Save(state);
+                session=WindowSession.Read(state);
+                Check(session.AutoPark && !session.NativeMinimize && session.Position==new Point(-125,34) && session.LastIni==ini &&
+                    File.ReadAllLines(state).SequenceEqual(new[]{"KeyWindow/1","-125","34",relative,"AutoPark=1"}),
+                    "Automatic parking preserves the saved position and portable INI path");
+                session.AutoPark=false;
+                session.Save(state);
+                Check(disabled.SequenceEqual(File.ReadAllBytes(state)) && !WindowSession.Read(state).AutoPark,
+                    "Turning automatic parking off restores the original four-line state");
 
                 Directory.Move(oldRoot,newRoot);
                 state=Path.Combine(newRoot,"KeyWindow.state");
@@ -176,6 +192,37 @@ namespace KeyWindow
                 Directory.Delete(Path.GetDirectoryName(state),false);
             }
         }
+        static void MinimizeModes(string state)
+        {
+            var baseline=new[]{"KeyWindow/1","-123","50",""};
+            foreach(bool automatic in new[]{false,true})
+            foreach(bool native in new[]{false,true})
+            {
+                var session=new WindowSession{ Position=new Point(-123,50), AutoPark=automatic, NativeMinimize=native };
+                session.Save(state);
+                var expected=baseline.ToList();
+                if(automatic)expected.Add("AutoPark=1");
+                if(native)expected.Add("NativeMinimize=1");
+                var saved=WindowSession.Read(state);
+                Check(File.ReadAllLines(state).SequenceEqual(expected) && saved.Position==session.Position &&
+                    saved.LastIni==null && saved.AutoPark==automatic && saved.NativeMinimize==native,
+                    "Blank profile preserves independent options AutoPark="+automatic+" NativeMinimize="+native);
+            }
+            File.WriteAllLines(state,baseline.Concat(new[]{"NativeMinimize=1","AutoPark=1"}));
+            var reversed=WindowSession.Read(state);
+            Check(reversed.AutoPark && reversed.NativeMinimize,"Recognize both options in either order");
+            foreach(var extra in new[]{
+                new[]{"AutoPark=1","AutoPark=1"},new[]{"NativeMinimize=1","NativeMinimize=1"},
+                new[]{"AutoPark=1","NativeMinimize=1","AutoPark=1"},new[]{"NativeMinimize=0"},
+                new[]{"AutoPark=2"},new[]{"AutoPark=1","Unknown=1"},new[]{""}})
+            {
+                File.WriteAllLines(state,baseline.Concat(extra));
+                try { WindowSession.Read(state); }
+                catch(InvalidDataException) { continue; }
+                throw new Exception("Unexpectedly accepted state options "+string.Join(",",extra));
+            }
+            Console.WriteLine("PASS Reject duplicate, invalid, extra or unknown state options");
+        }
         [STAThread] public static int Main()
         {
             Application.EnableVisualStyles();
@@ -185,7 +232,7 @@ namespace KeyWindow
             string first=Path.Combine(dir,"한글 프로필.버전=1.ini");
             string second=Path.Combine(dir,"다른 이름.버전=2.ini");
             Directory.CreateDirectory(dir);
-            try { Test(state,first,second);PortablePaths(dir);return 0; }
+            try { Test(state,first,second);PortablePaths(dir);MinimizeModes(state);return 0; }
             catch(Exception ex){Console.Error.WriteLine("FAIL "+ex);return 1;}
             finally
             {

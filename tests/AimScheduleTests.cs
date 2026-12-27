@@ -39,6 +39,38 @@ namespace KeyWindow
             Check(!s.CanTransfer(1800,false,false,Helper) && s.PauseKeys(false),"Missing new guard");
             Check(s.CanTransfer(1960,false,false,Helper) && !s.PauseKeys(false),"New transfer did not settle");
             Console.WriteLine("PASS cursor re-entry retries without a key pause, game re-entry resets the focus guard");
+            s.Delivered();
+            s.Reset();
+            Check(s.Pending && !s.CanTransfer(2000,false,false,Helper) && s.Settling,
+                "Native recovery reused the previous transfer or its deadline");
+            Check(s.CanTransfer(2160,false,false,Helper) && !s.Settling,"Native recovery did not settle");
+            Console.WriteLine("PASS native restore schedules a fresh transfer without a foreground change");
+        }
+
+        static void DeliveryFailures()
+        {
+            var retry=new DeliveryRetry();
+            long now=1000;
+            foreach(int delay in new[]{200,500,1000}){
+                var log=retry.Failed("조준 좌표 2/4",delay==500 ? 0 : 1460,now,151);
+                Check(log.Contains("151ms") && log.Contains(delay+"ms 후") &&
+                    !retry.Ready(now+delay-1) && retry.Ready(now+delay),"Retry deadline or error log");
+                now+=delay;
+            }
+            bool exhausted=false;
+            try{retry.Failed("조준 좌표 1/4",1460,now,150);}
+            catch(InvalidOperationException e){exhausted=e.Message.Contains("3회 소진");}
+            Check(exhausted && retry.Count==3,"Fourth failure must stop retries");
+            Console.WriteLine("PASS timeouts and unspecified failures retry at 200/500/1000 ms then stop");
+            retry.Reset();
+            Check(retry.Count==0 && retry.Ready(0),"Retry leaked across sessions");
+            foreach(int error in new[]{5,1400}){
+                bool refused=false;
+                try{retry.Failed("활성 알림",error,now,0);}
+                catch(InvalidOperationException e){refused=e.Message.Contains("Win32 "+error);}
+                Check(refused && retry.Count==0,"Non-transient error scheduled an unsafe retry");
+            }
+            Console.WriteLine("PASS reset clears old deadlines and permanent errors fail immediately");
         }
 
         static void BackgroundInput()
@@ -94,6 +126,7 @@ namespace KeyWindow
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
                 Transitions();
+                DeliveryFailures();
                 BackgroundInput();
                 return 0;
             }catch(Exception e){Console.Error.WriteLine(e);return 1;}

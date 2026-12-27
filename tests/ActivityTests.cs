@@ -77,7 +77,9 @@ namespace KeyWindow
                 Func<bool> noPressCounts=()=>!footer.Any(l=>Regex.IsMatch(l.Text,@"누름|\b[1234E]\s+\d+\s*회"));
                 const long start=1234;
                 Sample(form,start-20,true);
+                Check(form.TaskbarState==0,"The idle helper has no taskbar progress color");
                 Sample(form,start,true,Keys.F1);
+                Check(form.TaskbarState==4,"F1 sets the running taskbar color to red");
                 var engine=Field<Engine>(form,"engine");
                 Check(engine.Count>0 && state.Text=="실행 중" && meter.Text.Contains("테스트") && noPressCounts(),
                     "Start shows the target and run state without input counts");
@@ -87,8 +89,12 @@ namespace KeyWindow
                 Check(engine.Count>first && noPressCounts(),"Internal counts increase without appearing on the status row");
                 Sample(form,start+520,true,Keys.W);
                 Check(state.Text=="일시정지" && noPressCounts(),"Pause updates the status immediately");
+                Check(form.TaskbarState==8,"Pressing the pause key sets the taskbar color to yellow");
+                Sample(form,start+530,true,Keys.W);
+                Check(form.TaskbarState==8,"Holding the pause key keeps the taskbar yellow");
                 Sample(form,start+540,true);
                 Check(state.Text=="실행 중" && noPressCounts(),"Resume updates the status immediately");
+                Check(form.TaskbarState==4,"Releasing pause restores the red taskbar color");
                 Sample(form,start+560,false);
                 Check(meter.Text.Contains("비활성") && noPressCounts(),"Focus loss updates the status immediately");
                 Sample(form,start+580,true);
@@ -98,10 +104,12 @@ namespace KeyWindow
                 for(int t=600;t<=5800;t+=100)Sample(form,start+t,true);
                 Check(engine.Count>second && noPressCounts(),"Repeating for five seconds leaves the status free of press counts");
                 Sample(form,start+5820,false,Keys.F2);
+                Check(form.TaskbarState==4,"A stop key outside the target leaves the taskbar red");
                 Check(engine.Running && meter.Text.Contains("비활성") && !Released(receiver),
                     "F2 outside the target leaves the active status and held key intact");
                 Sample(form,start+5840,true);
                 Sample(form,start+5860,true,Keys.F2);
+                Check(form.TaskbarState==0,"A foreground F2 stop clears the taskbar color");
                 Check(!engine.Running && Released(receiver) && state.Text=="준비" &&
                     meter.Text.Contains("테스트") && !meter.Text.Contains("비활성") && noPressCounts(),
                     "A foreground stop shows the bound receiver without a final press total");
@@ -113,6 +121,7 @@ namespace KeyWindow
                 Application.DoEvents();
                 Check(!Active(form) && Released(receiver) && state.Text=="준비",
                     "The helper stop button still works while the target is in the background");
+                Check(form.TaskbarState==0,"The helper stop button clears the taskbar color");
             }
         }
         static void TestAimStatus()
@@ -160,6 +169,7 @@ namespace KeyWindow
                 Check(Active(form) && !Released(receiver),"Title-checked private target starts");
                 receiver.Text="일시적인 제목 변경";
                 Sample(form,40,true);
+                Check(!Active(form) && form.TaskbarState==0,"A title validation failure immediately clears the taskbar color");
                 Sample(form,500,true);
                 Check(!Active(form) && Released(receiver) && Field<Target>(form,"target")==target,
                     "A transient title mismatch stops output without dropping the window during idle validation");
@@ -275,7 +285,8 @@ namespace KeyWindow
                 entries.Append(text);
             }
             var lines=entries.ToString().Split(new[]{'\n'},StringSplitOptions.RemoveEmptyEntries);
-            Check(lines.Any(s=>s.Contains("[시작]")) && lines.Count(s=>s.Contains("[중지]") && s.Contains("F2"))==1 &&
+            // The hexadecimal window handle can also contain the characters F2.
+            Check(lines.Any(s=>s.Contains("[시작]")) && lines.Count(s=>s.Contains("[중지] F2 키로 중지했습니다."))==1 &&
                 lines.Any(s=>s.Contains("[오류]") && s.Contains(reason)),"Stop key and original Korean error survive restart");
             Check(lines.Count(s=>s.Contains("[일시정지]"))==1 && lines.Count(s=>s.Contains("[재개]"))==1,
                 "Pause/resume are logged only on transitions");

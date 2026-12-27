@@ -11,7 +11,7 @@ if (-not (Test-Path -LiteralPath $compiler)) {
 if (-not (Test-Path -LiteralPath $compiler)) { throw 'The .NET Framework C# compiler is missing.' }
 if ($ProfilePath) { $ProfilePath = (Resolve-Path -LiteralPath $ProfilePath).Path }
 
-# Only the inputs shipped in the application participate in the patch counter.
+# Only the inputs shipped in the application participate in version changes.
 function Get-AppFingerprint {
     $hashes = foreach ($inputPath in ($sources + 'assets\KeyWindow.ico')) {
         (Get-FileHash -LiteralPath $inputPath -Algorithm SHA256).Hash
@@ -45,7 +45,11 @@ try {
     $metadata = $previous
     if ($changed) {
         $v = [version]$number
-        $next = '{0}.{1}.{2}' -f $v.Major,$v.Minor,($v.Build + 1)
+        # Keep the last two components as decimal digits, carrying into the major version.
+        $major, $minor, $patch = $v.Major, $v.Minor, ($v.Build + 1)
+        if ($patch -ge 10) { $patch = 0; $minor++ }
+        if ($minor -ge 10) { $minor = 0; $major++ }
+        $next = '{0}.{1}.{2}' -f $major,$minor,$patch
         $metadata = $previous.Replace($lastHash,$hash).Replace('"' + $number + '"','"' + $next + '"')
         $number = $next
     }
@@ -59,7 +63,7 @@ try {
         throw 'The compiled version does not match Version.cs.'
     }
     if ($Test) {
-        foreach ($name in 'WindowTests','FormTests','CrossProcess','SequenceTests','SessionTests','StartupTests','ReceiverTests','AimScheduleTests','ActivityTests') {
+        foreach ($name in 'WindowTests','FormTests','CrossProcess','SequenceTests','SessionTests','StartupTests','ReceiverTests','AimScheduleTests','ActivityTests','ParkingTests') {
             & $compiler @options @icon /target:exe "/out:tests\$name.exe" "/main:KeyWindow.$name" @sources "tests\$name.cs"
             if ($LASTEXITCODE -ne 0) { throw "Test build failed for $name" }
             & ".\tests\$name.exe"

@@ -38,7 +38,7 @@ namespace KeyWindow
         internal static readonly Color Muted = Color.FromArgb(209,209,209);
         internal static readonly Color Accent = Color.FromArgb(125,202,255);
         internal static readonly Color Amber = Color.FromArgb(255,196,123);
-        static readonly Icon AppIcon=ReadIcon();
+        protected static readonly Icon AppIcon=ReadIcon();
 
         static Icon ReadIcon()
         {
@@ -201,8 +201,164 @@ namespace KeyWindow
         }
     }
 
+    // Keep the first eight methods in the native ITaskbarList3 vtable order.
+    [ComImport,Guid("EA1AFB91-9E28-4B86-90E9-9E9F8A5EEFAF"),InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    internal interface ITaskbarList3
+    {
+        void HrInit();
+        void AddTab(IntPtr window);
+        void DeleteTab(IntPtr window);
+        void ActivateTab(IntPtr window);
+        void SetActiveAlt(IntPtr window);
+        void MarkFullscreenWindow(IntPtr window,[MarshalAs(UnmanagedType.Bool)] bool fullscreen);
+        void SetProgressValue(IntPtr window,ulong completed,ulong total);
+        void SetProgressState(IntPtr window,int flags);
+    }
+
     internal sealed class MainForm : Surface
     {
+        [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int RegisterWindowMessage(string name);
+        [DllImport("user32.dll")] static extern bool DestroyIcon(IntPtr icon);
+        [StructLayout(LayoutKind.Sequential)]
+        struct FlashInfo
+        {
+            internal uint size;
+            internal IntPtr window;
+            internal uint flags,count,timeout;
+        }
+        [DllImport("user32.dll")] static extern bool FlashWindowEx(ref FlashInfo info);
+        static readonly int taskbarCreated=RegisterWindowMessage("TaskbarButtonCreated");
+        static readonly Color StopColor=Color.FromArgb(159,72,47);
+        const int Red=4,Yellow=8; // TBPF_ERROR and TBPF_PAUSED are the shell's color selectors.
+        internal int TaskbarState { get { return !Active ? 0 : paused ? Yellow : Red; } }
+        int displayedState;
+        Target coloredGame;
+        bool gameHighlighted;
+        bool taskbarReady;
+        ITaskbarList3 taskbar;
+        Icon runningIcon,pausedIcon;
+
+        void HighlightTab(IntPtr window,bool running)
+        {
+            if(!IsHandleCreated || !taskbarReady)return;
+            // A single tray notification leaves the *whole* inactive button highlighted.
+            // Do not flash continuously or touch the foreground window.
+            var info=new FlashInfo{size=(uint)Marshal.SizeOf(typeof(FlashInfo)),window=window,
+                flags=running ? 2u : 0u,count=running ? 1u : 0u,timeout=250};
+            FlashWindowEx(ref info);
+        }
+        protected override void OnDeactivate(EventArgs e)
+        {
+            base.OnDeactivate(e);
+            // Explorer clears the highlight when the user visits the helper.
+            if(!busy && TaskbarState==Red && IsHandleCreated && !Disposing)
+                BeginInvoke(new Action(delegate{
+                    if(!IsDisposed && !busy && !ContainsFocus && TaskbarState==Red)HighlightTab(Handle,true);
+                }));
+        }
+
+        static Icon StatusIcon(bool pause)
+        {
+            if(AppIcon==null)return null;
+            using(var bitmap=AppIcon.ToBitmap()){
+                for(int y=0;y<bitmap.Height;y++)
+                    for(int x=0;x<bitmap.Width;x++){
+                        var c=bitmap.GetPixel(x,y);
+                        if(c.A==0)continue;
+                        if(pause){
+                            bool bar=y>=8 && y<23 && ((x>=10 && x<14) || (x>=18 && x<22));
+                            bitmap.SetPixel(x,y,Color.FromArgb(c.A,bar ? Color.FromArgb(66,43,0) : Color.FromArgb(255,197,55)));
+                        }else if(c.B>c.R || c.R<100){
+                            int light=Math.Max(-28,Math.Min(90,c.B-58));
+                            bitmap.SetPixel(x,y,Color.FromArgb(c.A,StopColor.R+light,StopColor.G+light,StopColor.B+light));
+                        }
+                    }
+                var handle=bitmap.GetHicon();
+                try { using(var icon=Icon.FromHandle(handle))return (Icon)icon.Clone(); }
+                finally { DestroyIcon(handle); }
+            }
+        }
+        void ReleaseTaskbar()
+        {
+            if(taskbar!=null){Marshal.ReleaseComObject(taskbar);taskbar=null;}
+        }
+        void ClearHighlight(IntPtr window)
+        {
+            // FLASHW_STOP alone can leave the old background and cached icon in
+            // Explorer. ActivateTab refreshes the taskbar item without moving focus.
+            HighlightTab(window,false);
+            if(taskbar!=null)taskbar.ActivateTab(window);
+        }
+        void ClearGameTab()
+        {
+            var old=coloredGame;
+            coloredGame=null;
+            if(old==null || !old.StillOwned)return;
+            if(gameHighlighted && !old.Foreground)ClearHighlight(old.Window);
+            if(taskbar!=null)taskbar.SetProgressState(old.Window,0);
+            gameHighlighted=false;
+        }
+        void SetTabProgress(IntPtr window,int state)
+        {
+            if(state!=0)taskbar.SetProgressValue(window,100,100);
+            taskbar.SetProgressState(window,state);
+        }
+        void UpdateTaskbar(bool force=false)
+        {
+            int next=TaskbarState;
+            var gameTab=next!=0 && target!=null && target.IsGame && !target.Demo && target.StillOwned ? target : null;
+            bool highlight=gameTab!=null && next==Red && !gameTab.Foreground;
+            bool clear=displayedState==Red && next!=Red;
+            try{
+                if(!force && displayedState==next && coloredGame==gameTab){
+                    if(highlight && !gameHighlighted)HighlightTab(gameTab.Window,true);
+                    gameHighlighted=highlight;
+                    return;
+                }
+                displayedState=next;
+                if(coloredGame!=gameTab)ClearGameTab();
+                if(next==Red && runningIcon==null)runningIcon=StatusIcon(false);
+                if(next==Yellow && pausedIcon==null)pausedIcon=StatusIcon(true);
+                if(clear && IsHandleCreated)ClearHighlight(Handle);
+                Icon=next==Red ? runningIcon : next==Yellow ? pausedIcon : AppIcon;
+                if(!taskbarReady || !IsHandleCreated)return;
+                if(next==Red && !ContainsFocus)HighlightTab(Handle,true);
+                if(taskbar==null && next==0)return;
+                if(taskbar==null){
+                    var type=Type.GetTypeFromCLSID(new Guid("56FDF344-FD6D-11D0-958A-006097C9A090"));
+                    taskbar=(ITaskbarList3)Activator.CreateInstance(type);
+                    taskbar.HrInit();
+                }
+                SetTabProgress(Handle,next);
+                if(gameTab!=null && gameTab.StillOwned){
+                    coloredGame=gameTab;
+                    if(clear && gameHighlighted && !gameTab.Foreground)ClearHighlight(gameTab.Window);
+                    if(highlight)HighlightTab(gameTab.Window,true);
+                    gameHighlighted=highlight;
+                    SetTabProgress(gameTab.Window,next);
+                }
+            }catch(Exception e){
+                // Explorer can be unavailable or restarting. Never interrupt input for a display failure.
+                ReleaseTaskbar();
+                activity.Write("작업 표시줄",e.Message);
+            }
+        }
+        protected override void WndProc(ref Message m)
+        {
+            base.WndProc(ref m);
+            if(taskbarCreated!=0 && m.Msg==taskbarCreated && !IsDisposed){
+                ReleaseTaskbar();
+                taskbarReady=true;
+                UpdateTaskbar(true);
+            }
+        }
+        protected override void OnHandleDestroyed(EventArgs e)
+        {
+            try{ClearGameTab();}catch(COMException){ }
+            taskbarReady=false;
+            ReleaseTaskbar();
+            base.OnHandleDestroyed(e);
+        }
         [DllImport("user32.dll")] static extern short GetAsyncKeyState(int vkey);
         static bool Held(Keys k){return GetAsyncKeyState((int)k)<0;}
         readonly Stopwatch clock=Stopwatch.StartNew();
@@ -216,8 +372,13 @@ namespace KeyWindow
         readonly Choice[] modes=new Choice[4];
         readonly List<SequenceStep>[] steps=new List<SequenceStep>[4];
         readonly Button[] previews=new Button[4];
-        readonly CheckBox random;
-        readonly Choice window;
+        readonly CheckBox random,autoPark;
+        readonly Button parkToggle;
+        readonly Label parkStatus;
+        readonly AimSession.Parking parking=new AimSession.Parking();
+        bool keepVisible,showingRestore;
+        string parkingError;
+        readonly Choice window,parkMode;
         readonly Button fresh,load,save,saveAs,game,demo,run;
         readonly Label state,meter,modified;
         readonly HashSet<Keys> pressed=new HashSet<Keys>();
@@ -261,7 +422,7 @@ namespace KeyWindow
                 HelpKey(rules[i].Key);
                 tip.SetToolTip(rules[i].Delay,"시작 또는 일시정지 해제 후 첫 입력까지 기다리는 시간");
             }
-            g=new Frame(editor,"연속 키",130,335,516,209);
+            g=new Frame(editor,"연속 키  (실행 키는 대상 창에서만 작동 · 해제 시 순서 유지)",130,335,516,179);
             Header(g,"실행 키",11,72);Header(g,"동작 타입",91,97);Header(g,"입력 순서  ·  뗀 후 대기",196,212);
             for(int i=0;i<steps.Length;i++)
             {
@@ -280,15 +441,25 @@ namespace KeyWindow
                 clear.AccessibleName="연속 "+(i+1)+" 지우기";
                 tip.SetToolTip(clear,"이 연속 키의 실행 키와 모든 단계를 지웁니다.");
             }
-            Caption(g,"실행 키는 대상 창에서만 작동합니다. ‘해제’를 선택해도 순서는 유지됩니다.",13,172,490,27,Muted,13);
-            g=new Frame(editor,"랜덤 모드",130,550,114,70);
-            random=new CheckBox{Text="활성화",Bounds=Box(15,26,93,30)};
+            g=new Frame(editor,"랜덤 모드",130,520,101,100);
+            random=new CheckBox{Text="활성화",Bounds=Box(15,40,78,30)};
             g.Controls.Add(random);
             random.CheckedChanged+=Changed;
-            g=new Frame(editor,"동작할 프로그램명",254,550,392,70);
-            window=new Choice(g,"동작할 프로그램명",13,28,226,"디아블로 IV","Diablo IV");
+            g=new Frame(editor,"동작할 프로그램명",241,520,182,100);
+            window=new Choice(g,"동작할 프로그램명",12,24,158,"디아블로 IV","Diablo IV");
             window.SelectedIndexChanged+=Changed;
-            game=ActionButton(g,"게임 창 지정",250,24,128,34,ConnectGame);
+            game=ActionButton(g,"게임 창 지정",12,58,158,30,ConnectGame);
+            g=new Frame(editor,"게임 창 최소화",433,520,213,100);
+            parkMode=new Choice(g,"최소화 방식",12,24,189,"화면 밖 이동","실제 최소화");
+            parkStatus=Caption(g,"",12,24,189,25,Accent,13,true);
+            parkStatus.Visible=false;
+            tip.SetToolTip(parkStatus,"현재 게임 창 상태입니다. 복구하면 선택해 둔 최소화 방식이 다시 표시됩니다.");
+            autoPark=new CheckBox{Text="자동 최소화",Bounds=Box(12,58,104,30),Font=FontAt(13,false)};
+            g.Controls.Add(autoPark);
+            parkToggle=ActionButton(g,"최소화",121,58,80,30,ToggleParking);
+            tip.SetToolTip(parkMode,"헬퍼에서 숨길 때 적용됩니다. Windows에서 직접 최소화하면 실제 최소화로 인식하며 게임에 따라 스킬이나 조준이 멈출 수 있습니다.");
+            tip.SetToolTip(autoPark,"실행 중 다른 창으로 전환할 때 자동으로 숨깁니다. 꺼도 직접 최소화한 창에는 키를 계속 보냅니다.");
+            tip.SetToolTip(parkToggle,"게임 창을 최소화하거나 원래 위치로 돌립니다. 수동 복구하면 다음 창 전환까지 유지됩니다.");
             fresh=ActionButton(this,"새파일",14,633,60,39,delegate { FileCommand("new"); });
             load=ActionButton(this,"열기",78,633,60,39,delegate { FileCommand("open"); });
             save=ActionButton(this,"저장",142,633,60,39,delegate { FileCommand("save"); });
@@ -306,6 +477,11 @@ namespace KeyWindow
             Display(Profile.Default(),null);
             SetNote("키 칸을 클릭하고 원하는 키를 누르세요. × 또는 우클릭으로 지웁니다. 게임에서는 일반 창 모드를 사용하세요.",false);
             if(statePath!=null)RestoreSession();
+            autoPark.CheckedChanged+=AutoParkingChanged;
+            parkMode.SelectedIndexChanged+=delegate{
+                activity.Write("최소화 방식",parkMode.Text);
+                if(parkingError!=null){parkingError=null;keepVisible=false;UpdateMeter();}
+            };
             // Resolve the restored profile once. Do not resume a previous input run.
             if(startupFinder!=null)SelectGame(startupFinder,true);
             timer.Interval=15;
@@ -329,6 +505,8 @@ namespace KeyWindow
             FitScreen(DesignWidth,DesignHeight,area);
             StartPosition=FormStartPosition.Manual;
             Location=WindowSession.Fit(previous.Position,Size,area);
+            autoPark.Checked=previous.AutoPark;
+            parkMode.SelectedIndex=previous.NativeMinimize ? 1 : 0;
             if(previous.LastIni==null)return;
             lastIni=previous.LastIni;
             try{
@@ -348,7 +526,8 @@ namespace KeyWindow
             if(statePath!=null){
                 var bounds=WindowState==FormWindowState.Normal ? Bounds : RestoreBounds;
                 try {
-                    new WindowSession{Position=bounds.Location,LastIni=lastIni}.Save(statePath);
+                    new WindowSession{Position=bounds.Location,LastIni=lastIni,AutoPark=autoPark.Checked,
+                        NativeMinimize=parkMode.SelectedIndex==1}.Save(statePath);
                 }catch(Exception error){
                     activity.Write("오류","상태 저장 실패 · "+error.Message);
                     if(e.CloseReason==CloseReason.UserClosing)
@@ -364,8 +543,12 @@ namespace KeyWindow
             if(disposing){
                 Microsoft.Win32.SystemEvents.SessionSwitch-=SessionChanged;
                 timer.Dispose();tip.Dispose();
-                if(Active || aim!=null)FinishRun();
+                if(Active || aim!=null || parking.Parked)FinishRun();
                 if(receiver!=null && !receiver.IsDisposed)receiver.Dispose();
+                try{ClearGameTab();}catch(COMException){ }
+                ReleaseTaskbar();
+                if(runningIcon!=null){runningIcon.Dispose();runningIcon=null;}
+                if(pausedIcon!=null){pausedIcon.Dispose();pausedIcon=null;}
             }
             base.Dispose(disposing);
         }
@@ -612,6 +795,9 @@ namespace KeyWindow
         }
         void ResetBinding(string reason)
         {
+            RestoreGame("창 지정 해제");
+            parkingError=null;
+            keepVisible=false;
             if(target!=null)activity.Write("창 지정 해제",reason+" · "+TargetInfo());
             aim=null;target=null;engine=null;ResetSample();
             if(receiver!=null && !receiver.IsDisposed)receiver.Close();
@@ -677,7 +863,7 @@ namespace KeyWindow
         {
             if(busy || target==null)return false;
             if(!valid)return RejectStart(invalid);
-            if(!target.Valid || target.Hidden || target.Hung)
+            if(!target.Valid || target.Hidden || (target.Minimized && !parking.Parked) || target.Hung)
                 return RejectStart("대상 창 상태를 확인하고 다시 시작하세요.");
             if(!target.Demo && OriginalRunning()){
                 return RejectStart("기존 INPUT을 종료한 뒤 다시 시작하세요.");
@@ -690,6 +876,10 @@ namespace KeyWindow
             SetNote(message,true);
             return false;
         }
+        Engine CreateEngine()
+        {
+            return new Engine(target,profile,detail=>activity.Write("입력 복구",detail+" · "+TargetInfo()));
+        }
         bool StartRun(Keys startKey,long now)
         {
             if((Active && !engine.SequenceOnly) || !CanStart())return false;
@@ -700,7 +890,7 @@ namespace KeyWindow
                 aim=fromKey ? AimSession.Capture(target) : null;
                 if(fromKey && target.IsGame && aim==null)
                     return RejectStart("최대화를 풀고 일반 창 안에서 시작 키를 누르세요. 좌표 없이 실행하려면 ‘반복 시작’을 누르세요.");
-                if(!Active)engine=new Engine(target,profile);
+                if(!Active)engine=CreateEngine();
                 engine.Start(now,aim!=null && aim.Waiting);
                 activity.Write("시작",(fromKey ? KeyName(startKey) : "반복 시작 버튼")+" · "+TargetInfo()+
                     " · "+Text+(aim==null ? "" : " · "+aim.Status));
@@ -708,14 +898,79 @@ namespace KeyWindow
                 return true;
             }catch(Exception e){Fail(e);UpdateView();return false;}
         }
+        void RestoreGame(string reason,bool reveal=false)
+        {
+            if(!parking.Parked)return;
+            string method=parking.Method;
+            bool native=parking.Native;
+            parking.Restore();
+            if(aim!=null)aim.Restore();
+            if(native && Active){
+                if(aim!=null)aim.ResetAfterMinimize();
+                engine.WindowRestored();
+            }
+            if(reveal && !AimSession.Parking.Reveal(target,Handle)){
+                parkingError="게임 창을 앞으로 가져오지 못했습니다. 작업 표시줄에서 게임을 선택하세요.";
+                activity.Write("오류",parkingError+" · "+TargetInfo());
+                return;
+            }
+            activity.Write("게임 창 복구",reason+" · "+method+" · "+TargetInfo());
+        }
+        void ParkGame(bool automatic)
+        {
+            if(parking.Parked || (aim!=null && !aim.Delivered))return;
+            parkingError=null;
+            try{
+                parking.Minimize(target,parkMode.SelectedIndex==1);
+                if(parking.Parked){
+                    keepVisible=false;
+                    activity.Write("게임 창 최소화",(automatic ? "자동" : "수동")+" · "+parking.Method+" · "+TargetInfo());
+                }
+            }catch(Exception e){
+                keepVisible=true;
+                activity.Write("오류",parkMode.Text+" · "+e.Message+" · "+TargetInfo());
+                parkingError=e.Message;
+            }
+        }
+        void ToggleParking(object sender,EventArgs args)
+        {
+            if(target==null || !target.StillOwned)return;
+            try{
+                // The taskbar may have changed the real state since the last timer tick.
+                parkingError=null;
+                if(target.Minimized)parking.ObserveMinimize(target);
+                else if(parking.RestoredExternally)RestoreGame("Windows 직접");
+                if(parking.Parked){
+                    keepVisible=true;
+                    RestoreGame("수동",true);
+                }else ParkGame(false);
+            }catch(Exception e){Fail(e);}
+            UpdateView();
+        }
+        void AutoParkingChanged(object sender,EventArgs args)
+        {
+            parkingError=null;
+            keepVisible=false;
+            activity.Write("자동 최소화",autoPark.Checked ? "켜기" : "끄기");
+            if(!autoPark.Checked){
+                try{RestoreGame("자동 해제",true);}
+                catch(Exception e){Fail(e);}
+            }
+            UpdateView();
+        }
         void FinishRun()
         {
             var session=aim;
             aim=null;
+            parkingError=null;
+            keepVisible=false;
             Exception releaseError=null;
             try { if(Active)engine.Stop(); }
             catch(Exception e){releaseError=e;}
-            try { if(session!=null)session.Restore(); }
+            try {
+                RestoreGame("중지");
+                if(session!=null)session.Restore();
+            }
             catch(Exception e){
                 if(releaseError==null)throw;
                 throw new InvalidOperationException(releaseError.Message+" "+e.Message,releaseError);
@@ -724,7 +979,7 @@ namespace KeyWindow
         }
         void Stop(string message,string reason=null)
         {
-            if (Active)
+            if (Active || aim!=null || parking.Parked)
             {
                 try {
                     FinishRun();
@@ -738,7 +993,7 @@ namespace KeyWindow
         void Fail(Exception e)
         {
             string reason=e.Message;
-            if (Active || aim!=null)
+            if (Active || aim!=null || parking.Parked)
             {
                 try { FinishRun(); }
                 catch (Exception release) { reason+=" "+release.Message; }
@@ -763,13 +1018,17 @@ namespace KeyWindow
         }
         void UpdateMeter()
         {
-            string label=target==null ? "‘게임 창 지정’ 또는 ‘테스트’를 선택하세요." :
-                target.Name+"  ·  "+((sampled ? previousForeground : target.Foreground) ? "활성" : "비활성");
-            if(Active && aim!=null)label+="    ·    "+aim.Status;
-            bool error=!Active && noticeError;
+            string mode=target==null ? "" : target.Minimized ? "실제 최소화" : parking.Parked ? parking.Method :
+                (sampled ? previousForeground : target.Foreground) ? "활성" : "비활성";
+            string label=target==null ? "‘게임 창 지정’ 또는 ‘테스트’를 선택하세요." : target.Name+" · "+mode;
+            if(Active && aim!=null)label+=" · "+aim.Status;
+            bool error=parkingError!=null || (!Active && noticeError);
             meter.ForeColor=error ? Amber : Muted;
-            meter.Text=error ? notice : label;
-            string hint=Active || string.IsNullOrEmpty(notice) ? label : notice;
+            string text=parkingError ?? (error ? notice : label);
+            if(!error && Active && aim!=null && TextRenderer.MeasureText(text,meter.Font).Width>meter.Width)
+                text=mode+" · "+aim.Status;
+            meter.Text=text;
+            string hint=parkingError ?? (Active || string.IsNullOrEmpty(notice) ? label : notice);
             if(tip.GetToolTip(meter)!=hint)tip.SetToolTip(meter,hint);
         }
         void UpdateView()
@@ -781,12 +1040,25 @@ namespace KeyWindow
                 !valid ? "설정 확인" : ready ? "준비" : "대상 미지정";
             state.ForeColor=running ? Accent : !valid ? Amber : Muted;
             modified.Text=dirty ? "저장 안 됨" : "";
+            modified.Visible=dirty;
+            meter.Width=Px(dirty ? 449 : 539);
             if(!valid)SetNote(invalid,true);
             else UpdateMeter();
-            editor.Enabled=fresh.Enabled=load.Enabled=save.Enabled=saveAs.Enabled=demo.Enabled=!running;
-            run.Enabled=running || (ready && valid);
+            foreach(Control group in editor.Controls)
+                if(group!=autoPark.Parent)group.Enabled=!running;
+            fresh.Enabled=load.Enabled=save.Enabled=saveAs.Enabled=demo.Enabled=!running;
+            showingRestore=parking.Parked || (ready && target.Minimized);
+            parkMode.Enabled=!showingRestore;
+            parkMode.Visible=!showingRestore;
+            parkStatus.Text=showingRestore ? (target.Minimized ? "실제 최소화 상태" : "화면 밖 이동 상태") : "";
+            parkStatus.Visible=showingRestore;
+            parkToggle.Text=showingRestore ? "복구" : "최소화";
+            parkToggle.BackColor=showingRestore ? Color.FromArgb(0,103,175) : Edge;
+            parkToggle.Enabled=showingRestore || (ready && target.IsGame && !target.Demo && (aim==null || aim.Delivered));
+            run.Enabled=running || (ready && valid && (!target.Minimized || parking.Parked));
             run.Text=running ? "중지  ("+stop+")" : "반복 시작";
-            run.BackColor=running ? Color.FromArgb(159,72,47):ready ? Color.FromArgb(0,103,175) : Edge;
+            run.BackColor=running ? StopColor : ready ? Color.FromArgb(0,103,175) : Edge;
+            UpdateTaskbar();
             game.BackColor=ready && !target.Demo ? Color.FromArgb(50,94,125) : Edge;
             demo.BackColor=ready && target.Demo ? Color.FromArgb(50,94,125) : Edge;
             if(!running && receiver!=null && !receiver.IsDisposed)receiver.ShowSequences(valid ? profile : null,null,0);
@@ -800,6 +1072,22 @@ namespace KeyWindow
         {
             if(busy || target==null)return;
             try{
+                // IsIconic can change before Windows finishes switching foreground windows.
+                if(target.Minimized){
+                    foreground=false;
+                    if((Active || parking.Parked) && parking.ObserveMinimize(target)){
+                        keepVisible=false;
+                        parkingError=null;
+                        activity.Write("게임 창 최소화","Windows 직접 · "+parking.Method+" · "+TargetInfo());
+                        UpdateView();
+                    }
+                }else if(foreground || parking.RestoredExternally){
+                    parkingError=null;
+                    keepVisible=!foreground;
+                    if(parking.Parked){RestoreGame(foreground ? "게임 활성화" : "Windows 직접");UpdateView();}
+                }
+                // Observe idle windows without taking ownership or restoring them on exit.
+                if(!Active && !parking.Parked && showingRestore!=target.Minimized)UpdateView();
                 if(!Active && now>=checkTargetAt){
                     checkTargetAt=now+120;
                     if(!target.StillOwned){
@@ -855,7 +1143,7 @@ namespace KeyWindow
                     bool idle=!Active;
                     if(idle){
                         if(!CanStart())return;
-                        engine=new Engine(target,profile);
+                        engine=CreateEngine();
                     }
                     engine.StartSequence(seq,now);
                     bool enabled=engine.IsSequenceRunning(seq);
@@ -868,18 +1156,30 @@ namespace KeyWindow
                 }
                 if(Active){
                     bool pauseChanged=paused!=pause;
+                    bool restoring=engine.RestorePending;
                     int updates=aim==null ? 0 : aim.Updates;
                     paused=pause;
-                    if(aim!=null)aim.Tick(now,engine);
-                    engine.Tick(now,paused,aim!=null && aim.Waiting);
+                    if(aim!=null && !parking.Parked)aim.Tick(now,engine);
+                    engine.Tick(now,paused,aim!=null && !parking.Parked && aim.Waiting);
+                    if(restoring && Active && !engine.RestorePending)
+                        activity.Write("복구 후 입력",target.Foreground ? "게임 활성" : "비활성 입력용 활성 알림 전달");
                     if(pauseChanged)activity.Write(paused ? "일시정지" : "재개",paused ? "잠시 멈춤 키" : "일시정지 해제");
                     if(aim!=null && aim.Updates!=updates){
                         activity.Write("조준",aim.Status+" · 창 위치 복원 완료");
                         refresh=true;
                     }
+                    if(!foreground && Active && autoPark.Checked && !keepVisible && !parking.Parked &&
+                        target.IsGame && !target.Switching && (aim==null || aim.Delivered)){
+                        ParkGame(true);
+                        refresh=true;
+                    }
                     refresh|=pauseChanged;
                 }
-                if(wasRunning && !Active)SetNote("연속 키를 중지했습니다.",false);
+                if(wasRunning && !Active){
+                    RestoreGame("연속 키 중지");
+                    keepVisible=false;
+                    SetNote("연속 키를 중지했습니다.",false);
+                }
                 if(Active && receiver!=null && !receiver.IsDisposed)receiver.ShowSequences(profile,engine,now);
                 if(refresh || wasRunning!=Active)UpdateView();
             }catch(Exception e){Fail(e);UpdateView();}

@@ -42,12 +42,25 @@ try {
     if ((Build-AndReadKeyWindowVersion) -ne $base) { throw 'Unchanged rebuild bumped the version.' }
     Write-Output "PASS file and product metadata, stable rebuild at $base"
 
-    [IO.File]::AppendAllText($app, "`r`n// Version regression test`r`n")
-    $next = [version]::new($base.Major, $base.Minor, ($base.Build + 1))
-    if ((Build-AndReadKeyWindowVersion) -ne $next -or (Build-AndReadKeyWindowVersion) -ne $next) {
-        throw "Expected one patch increment to $next."
+    # Seed the private copy only, keeping its current source fingerprint for each case.
+    $cases = [ordered]@{
+        '1.0.9' = '1.1.0'
+        '1.1.0' = '1.1.1'
+        '1.1.9' = '1.2.0'
+        '1.9.9' = '2.0.0'
+        '9.9.9' = '10.0.0'
     }
-    Write-Output "PASS one patch increment after a source edit, stable rebuild at $next"
+    foreach ($from in $cases.Keys) {
+        $next = [version]$cases[$from]
+        $metadata = [IO.File]::ReadAllText($versionFile)
+        $metadata = $metadata -replace 'const string Number = "\d+\.\d+\.\d+";', ('const string Number = "' + $from + '";')
+        [IO.File]::WriteAllText($versionFile, $metadata)
+        [IO.File]::AppendAllText($app, "`n// Version regression test $from`n")
+        $actual = Build-AndReadKeyWindowVersion
+        if ($actual -ne $next) { throw "Expected $from -> $next, got $actual." }
+        if ((Build-AndReadKeyWindowVersion) -ne $next) { throw "Rebuild changed $next." }
+        Write-Output "PASS source edit $from -> $next, stable rebuild"
+    }
 
     $beforeExe = (Get-FileHash -LiteralPath $exe).Hash
     $beforeVersion = (Get-FileHash -LiteralPath $versionFile).Hash

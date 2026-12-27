@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Drawing;
 using System.Reflection;
 using System.Threading;
 using System.Windows.Forms;
@@ -14,6 +15,8 @@ namespace KeyWindow
         sealed class Hidden : NativeWindow, IDisposable
         {
             public bool Activated;
+            public bool DelayFirstPoint;
+            public int PointCalls,LastPoint,KeysAtLastPoint;
             public List<string> Log=new List<string>();
             public Hidden()
             {
@@ -22,6 +25,15 @@ namespace KeyWindow
             protected override void WndProc(ref Message m)
             {
                 if (m.Msg==7 || (m.Msg==6 && (m.WParam.ToInt64()&65535)!=0)) Activated=true;
+                if (m.Msg==0x200) // WM_MOUSEMOVE
+                {
+                    PointCalls++;
+                    if (DelayFirstPoint && PointCalls==1) Thread.Sleep(240);
+                    LastPoint=m.LParam.ToInt32();
+                    KeysAtLastPoint=Log.Count;
+                    m.Result=IntPtr.Zero;
+                    return;
+                }
                 if (m.Msg==0x100 || m.Msg==0x101)
                 {
                     Log.Add(((Keys)m.WParam.ToInt32()).ToString()+(m.Msg==0x100 ? "+" : "-"));
@@ -35,7 +47,7 @@ namespace KeyWindow
         static void Require(bool ok, string message) { if (!ok) throw new Exception(message); }
         static int Receiver()
         {
-            using (var one=new Hidden())
+            using (var one=new Hidden{DelayFirstPoint=true})
             using (var two=new Hidden())
             {
                 // Keep pumping the receiver until Stop has posted all final releases.
@@ -51,6 +63,8 @@ namespace KeyWindow
                 Require(senderStopped,"Sender did not signal completion");
                 Application.DoEvents();
                 Require(!one.Activated && !two.Activated && two.Log.Count==0,"Control or focus failure");
+                Require(one.PointCalls==2 && one.LastPoint==((170<<16)|201) && two.PointCalls==0 &&
+                    one.KeysAtLastPoint==0,"Point retry changed the keyboard log or reached the wrong window");
                 foreach (string k in new[] {"D1","D2","D3","D4","E"})
                 {
                     var events=one.Log.FindAll(s=>s==k+"+" || s==k+"-");
@@ -87,6 +101,17 @@ namespace KeyWindow
                         null,new[]{typeof(IntPtr),typeof(uint),typeof(bool),typeof(string)},null);
                     Target t=(Target)ctor.Invoke(new object[]{h,(uint)child.Id,false,Caption});
                     var e=new Engine(t,Profile.Default());
+                    int error;
+                    var elapsed=Stopwatch.StartNew();
+                    bool sent=AimSession.TrySendPoint(h,new Point(153,89),out error);
+                    elapsed.Stop();
+                    Require(!sent && (error==0 || error==1460) && elapsed.ElapsedMilliseconds<1000,
+                        "Expected a bounded WM_MOUSEMOVE timeout, got sent="+sent+", error="+error+", ms="+elapsed.ElapsedMilliseconds);
+                    Require(!t.Foreground && e.Count==0,"Timeout activated the receiver or generated keys");
+                    Thread.Sleep(240); // Let the timed-out handler finish before sending a fresh point.
+                    Require(AimSession.TrySendPoint(h,new Point(201,170),out error),"WM_MOUSEMOVE retry failed: "+error);
+                    Require(!t.Foreground && e.Count==0,"Retry activated the receiver or generated keys");
+                    Console.WriteLine("PASS delayed cross-process WM_MOUSEMOVE times out and the next point succeeds");
                     var watch=Stopwatch.StartNew();
                     e.Start(0);
                     while (watch.ElapsedMilliseconds<1400)
