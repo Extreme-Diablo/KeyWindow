@@ -23,7 +23,9 @@
 <a id="start"></a>
 ## 빠른 시작
 
-[최신 릴리스](https://github.com/Extreme-Diablo/KeyWindow/releases/latest)에서 **`KeyWindow-버전.zip`**을 내려받아 압축을 푸세요. 실행에는 `KeyWindow.exe` 하나면 됩니다. 기존에 만든 설정을 쓰려면 INI 파일도 함께 가져오세요. 처음 실행하면 기본 **운석낙하** 설정이 열립니다.
+[최신 릴리스](https://github.com/Extreme-Diablo/KeyWindow/releases/latest)의 **Assets**에서 `KeyWindow-1.0.4.zip`처럼 버전 번호가 붙은 ZIP을 내려받아 압축을 푸세요. **Source code**에는 실행 파일이 들어 있지 않습니다.
+
+실행에는 `KeyWindow.exe` 하나면 됩니다. 기존에 만든 설정을 쓰려면 INI 파일도 함께 가져오세요. 처음 실행하면 기본 **운석낙하** 설정이 열립니다.
 
 1. 기존 INPUT을 종료하고 디아블로 IV를 **최대화하지 않은 일반 창 모드**로 엽니다.
 2. `KeyWindow.exe`를 실행합니다. 설정과 일치하는 게임 창이 하나면 하단에 **준비**가 표시됩니다. 게임을 나중에 켰거나 다른 설정을 열었다면 **게임 창 지정**을 누르세요.
@@ -184,11 +186,11 @@ ZIP에는 `KeyWindow.exe`, `README.md`, `assets`의 아이콘과 이미지, `ini
 ```
 
 - `build.ps1`은 Windows의 .NET Framework C# 컴파일러를 사용합니다. 일반 빌드에는 `-Test`를 생략할 수 있습니다.
-- 앱 소스 또는 `assets/KeyWindow.ico`가 변경된 뒤 빌드가 성공하면 [Version.cs](Version.cs)의 마지막 번호를 한 번 올립니다. 예를 들어 `1.0.0 → 1.0.1`입니다. 같은 소스의 재빌드, 문서·테스트·INI 수정, 빌드 실패는 번호를 바꾸지 않습니다.
+- 앱 소스 또는 `assets/KeyWindow.ico`가 변경된 뒤 빌드가 성공하면 [Version.cs](https://github.com/Extreme-Diablo/KeyWindow/blob/main/Version.cs)의 마지막 번호를 한 번 올립니다. 예를 들어 `1.0.0 → 1.0.1`입니다. 같은 소스의 재빌드, 문서·테스트·INI 수정, 빌드 실패는 번호를 바꾸지 않습니다.
 - `-Test`는 자체 수신 창에서 검사합니다. 실제 게임에는 입력을 보내지 않습니다. 원본 운석낙하 프로필과 비교하려면 `-ProfilePath`에 원본 INI 경로를 전달하세요.
 - `VersionTests.ps1`은 별도 복사본에서 버전 표시, 중복 빌드, 수정 후 증가, 빌드 실패 시 기존 파일 보존을 검사합니다.
 - `Package.ps1`은 빌드한 EXE와 Git에서 추적하는 배포 파일로 `build` 폴더에 ZIP을 만들고 각 파일의 해시를 대조합니다. 앱 소스를 수정했다면 빌드 후 갱신된 `Version.cs`를 함께 커밋하세요.
-- 아이콘 생성기 [MakeIcon.cs](tools/MakeIcon.cs)는 아이콘을 다시 만들 때만 필요합니다. 컴파일한 생성기를 `assets` 폴더에서 실행하면 16~256픽셀 크기 10개를 담은 `KeyWindow.ico`와 `KeyWindow.png`를 만듭니다.
+- 아이콘 생성기 [MakeIcon.cs](https://github.com/Extreme-Diablo/KeyWindow/blob/main/tools/MakeIcon.cs)는 아이콘을 다시 만들 때만 필요합니다. 컴파일한 생성기를 `assets` 폴더에서 실행하면 16~256픽셀 크기 10개를 담은 `KeyWindow.ico`와 `KeyWindow.png`를 만듭니다.
 - 앱 버전과 INI 형식 버전은 별도로 관리합니다.
 
 </details>
