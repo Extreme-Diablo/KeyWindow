@@ -110,6 +110,30 @@ namespace KeyWindow
             {Keys.Multiply,"Num *"}, {Keys.Add,"Num +"}, {Keys.Subtract,"Num -"},
             {Keys.Divide,"Num /"}, {Keys.Decimal,"Num ."}
         };
+        // Keep legacy spelling and VK serialization independent from the compact editor labels.
+        static readonly Dictionary<Keys,string> ShortLabels = new Dictionary<Keys,string> {
+            {Keys.ShiftKey,"SHFT"}, {Keys.ControlKey,"CTRL"}, {Keys.Menu,"ALT"},
+            {Keys.LShiftKey,"LSHFT"}, {Keys.RShiftKey,"RSHFT"},
+            {Keys.LControlKey,"LCTRL"}, {Keys.RControlKey,"RCTRL"}, {Keys.LMenu,"LALT"}, {Keys.RMenu,"RALT"},
+            {Keys.Back,"Bksp"}, {Keys.Clear,"Clr"}, {Keys.Return,"Ent"}, {Keys.Space,"Spc"},
+            {Keys.Prior,"PgUp"}, {Keys.Next,"PgDn"}, {Keys.Insert,"Ins"}, {Keys.Delete,"Del"},
+            {Keys.Left,"←"}, {Keys.Up,"↑"}, {Keys.Right,"→"}, {Keys.Down,"↓"},
+            {Keys.Capital,"Caps"}, {Keys.Scroll,"ScrL"}, {Keys.NumLock,"NumL"},
+            {Keys.Snapshot,"PrtS"}, {Keys.Print,"Prnt"}, {Keys.Pause,"Paus"},
+            {Keys.Select,"Sel"}, {Keys.Execute,"Exec"}, {Keys.Sleep,"Slp"},
+            {Keys.Multiply,"Num*"}, {Keys.Add,"Num+"}, {Keys.Subtract,"Num-"},
+            {Keys.Divide,"Num/"}, {Keys.Decimal,"Num."}, {Keys.Separator,"Num,"},
+            {Keys.BrowserBack,"B←"}, {Keys.BrowserForward,"B→"}, {Keys.BrowserRefresh,"BRld"},
+            {Keys.BrowserStop,"BStp"}, {Keys.BrowserSearch,"Find"}, {Keys.BrowserFavorites,"Fav"},
+            {Keys.BrowserHome,"BHm"}, {Keys.VolumeMute,"Mute"}, {Keys.VolumeDown,"Vol-"},
+            {Keys.VolumeUp,"Vol+"}, {Keys.MediaNextTrack,"M→"}, {Keys.MediaPreviousTrack,"M←"},
+            {Keys.MediaStop,"MStp"}, {Keys.MediaPlayPause,"MPlay"}, {Keys.LaunchMail,"Mail"},
+            {Keys.SelectMedia,"Med"}, {Keys.LaunchApplication1,"App1"}, {Keys.LaunchApplication2,"App2"},
+            {Keys.JunjaMode,"Jun"}, {Keys.FinalMode,"Fin"}, {Keys.IMEConvert,"Conv"},
+            {Keys.IMENonconvert,"NCnv"}, {Keys.IMEAccept,"IAcp"}, {Keys.IMEModeChange,"IMod"},
+            {Keys.Oem102,"O102"}, {Keys.OemClear,"OClr"}, {Keys.Crsel,"CSel"}, {Keys.Exsel,"ESel"},
+            {Keys.EraseEof,"EOF"}
+        };
         static readonly Dictionary<string,Keys> KeyCodes = BuildKeyCodes();
         static bool LegacyMouse(Keys k)
         {
@@ -121,16 +145,22 @@ namespace KeyWindow
             return k>=Keys.Back && k<=Keys.OemClear && k!=Keys.LineFeed && k!=Keys.ProcessKey &&
                 k!=Keys.Packet && k!=Keys.NoName && Enum.IsDefined(typeof(Keys),k);
         }
-        internal static string KeyName(Keys k)
+        internal static string FullKeyName(Keys k)
         {
             if (k>=Keys.D0 && k<=Keys.D9) return ((int)k-(int)Keys.D0).ToString(Inv);
             string label;
             return Labels.TryGetValue(k,out label) ? label : k.ToString();
         }
+        internal static string KeyName(Keys k)
+        {
+            if(k>=Keys.NumPad0 && k<=Keys.NumPad9)return "Num"+((int)k-(int)Keys.NumPad0).ToString(Inv);
+            string label;
+            return ShortLabels.TryGetValue(k,out label) ? label : FullKeyName(k);
+        }
         static string KeyCode(Keys k)
         {
             if (k==Keys.None) return "";
-            if ((k>=Keys.D0 && k<=Keys.D9) || (k>=Keys.A && k<=Keys.Z)) return KeyName(k);
+            if ((k>=Keys.D0 && k<=Keys.D9) || (k>=Keys.A && k<=Keys.Z)) return FullKeyName(k);
             string code;
             return "VK_" + (VkNames.TryGetValue(k,out code) ? code : k.ToString().ToUpperInvariant());
         }
@@ -142,6 +172,7 @@ namespace KeyWindow
                 var key=(Keys)Enum.Parse(typeof(Keys),name);
                 if (!IsSupported(key) && !LegacyMouse(key)) continue;
                 codes[name]=key;
+                codes[FullKeyName(key)]=key;
                 codes[KeyName(key)]=key;
                 codes[KeyCode(key)]=key;
                 codes["VK_"+name]=key;

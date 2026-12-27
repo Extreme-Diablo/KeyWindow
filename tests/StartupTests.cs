@@ -136,6 +136,11 @@ namespace KeyWindow
             finally{
                 if(File.Exists(ini))File.Delete(ini);
                 if(File.Exists(state))File.Delete(state);
+                string log=Path.Combine(dir,"log");
+                if(Directory.Exists(log)){
+                    foreach(string file in Directory.GetFiles(log,"*.log"))File.Delete(file);
+                    Directory.Delete(log,false);
+                }
                 Directory.Delete(dir,false);
             }
         }

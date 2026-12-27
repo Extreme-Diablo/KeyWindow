@@ -32,7 +32,7 @@ $oldVersion = Join-Path $stage 'previous.cs'
 $oldExe = Join-Path $stage 'previous.exe'
 Push-Location -LiteralPath $PSScriptRoot
 try {
-    $sources = @('App.cs','Editor.cs','Engine.cs','Profile.cs','AimSession.cs','WindowSession.cs')
+    $sources = @('App.cs','Editor.cs','Engine.cs','Profile.cs','AimSession.cs','WindowSession.cs','ActivityLog.cs')
     $options = @('/nologo','/codepage:65001','/warnaserror+','/optimize+')
     $icon = @('/win32icon:assets\KeyWindow.ico','/resource:assets\KeyWindow.ico,KeyWindow.ico')
     $previous = [IO.File]::ReadAllText($versionPath)
@@ -59,7 +59,7 @@ try {
         throw 'The compiled version does not match Version.cs.'
     }
     if ($Test) {
-        foreach ($name in 'WindowTests','FormTests','CrossProcess','SequenceTests','SessionTests','StartupTests','ReceiverTests','AimScheduleTests') {
+        foreach ($name in 'WindowTests','FormTests','CrossProcess','SequenceTests','SessionTests','StartupTests','ReceiverTests','AimScheduleTests','ActivityTests') {
             & $compiler @options @icon /target:exe "/out:tests\$name.exe" "/main:KeyWindow.$name" @sources "tests\$name.cs"
             if ($LASTEXITCODE -ne 0) { throw "Test build failed for $name" }
             & ".\tests\$name.exe"

@@ -79,9 +79,7 @@ namespace KeyWindow
         readonly AimSchedule schedule=new AimSchedule();
         public int Updates { get; private set; }
         public string Status {
-            get { return "시작 좌표 ("+aim.X+", "+aim.Y+")   ·   "+
-                (target.Foreground ? "직접 조준" : moved ? "좌표 전달 중" : schedule.Settling ? "창 전환 중" :
-                schedule.Pending ? "키 입력 중 · 조준 대기" : "좌표 전달 "+Updates+"회"); }
+            get { return "시작 좌표 ("+aim.X+", "+aim.Y+")    ·    좌표 전달 "+Updates+"회"; }
         }
         AimSession(Target t,Point anchor,Size size) { target=t;game=t.Window;aim=anchor;clientSize=size; }
 

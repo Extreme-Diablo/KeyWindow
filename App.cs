@@ -219,7 +219,7 @@ namespace KeyWindow
         readonly CheckBox random,background;
         readonly Choice window;
         readonly Button fresh,load,save,saveAs,game,demo,run;
-        readonly Label state,note,meter,modified;
+        readonly Label state,meter,modified;
         readonly HashSet<Keys> pressed=new HashSet<Keys>();
         Profile profile;
         Target target;
@@ -228,81 +228,84 @@ namespace KeyWindow
         AimSession aim;
         bool busy,paused,dirty,painting,valid,previousForeground,sampled;
         readonly string statePath;
+        readonly ActivityLog activity;
+        const int DesignWidth=660, DesignHeight=708;
         string path,folder,invalid,lastIni;
-        long refreshAt;
+        long checkTargetAt;
+        string notice;
+        bool noticeError;
         bool Active {get{return engine!=null && engine.Running;}}
         public MainForm() : this(null) {}
         internal MainForm(string statePath) : this(statePath,null) {}
         internal MainForm(string statePath,Func<string,Target> startupFinder)
         {
             this.statePath=statePath;
+            activity=new ActivityLog(statePath);
+            activity.Write("앱 시작","KeyWindow "+Application.ProductVersion);
             SuspendLayout();
-            FitScreen(802,731);
-            editor=new Panel{Bounds=Box(0,0,802,623),BackColor=Back};
+            FitScreen(DesignWidth,DesignHeight);
+            editor=new Panel{Bounds=Box(0,0,DesignWidth,623),BackColor=Back};
             Controls.Add(editor);
-            var g=new Frame(editor,"시작 키",14,6,162,149);
-            start=KeyInput(g,"시작 키 1",12,24,138,21);
-            for(int i=0;i<extraStarts.Length;i++)extraStarts[i]=KeyInput(g,"시작 키 "+(i+2),12,47+i*23,138,21);
-            g=new Frame(editor,"종료 키",14,160,162,307);
-            for(int i=0;i<stops.Length;i++)stops[i]=KeyInput(g,"종료 키 "+(i+1),12,24+i*23,i==0 ? 97 : 138,21);
-            var global=Caption(g,"전역",115,24,41,21,Accent,12,true);
-            tip.SetToolTip(global,"다른 앱에서도 동작합니다. 첫 칸이 비어 있으면 맨 위의 종료 키가 적용됩니다.");
-            g=new Frame(editor,"잠시 멈춤 키",14,472,162,148);
-            for(int i=0;i<pauses.Length;i++)pauses[i]=KeyInput(g,"잠시 멈춤 키 "+(i+1),12,24+i*23,138,21);
-            g=new Frame(editor,"동작 키  (체크한 키는 잠시 멈춤 키를 누르는 동안 멈춤)",188,6,600,323);
-            Header(g,"멈춤",9,43);Header(g,"동작 키",53,130);Header(g,"동작 타입",196,125);
-            Header(g,"반복(ms)",333,83);Header(g,"랜덤(ms)",420,83);Header(g,"지연(ms)",507,84);
+            var g=new Frame(editor,"시작 키",14,6,106,149);
+            start=KeyInput(g,"시작 키 1",12,24,82,21);
+            for(int i=0;i<extraStarts.Length;i++)extraStarts[i]=KeyInput(g,"시작 키 "+(i+2),12,47+i*23,82,21);
+            g=new Frame(editor,"종료 키",14,160,106,307);
+            for(int i=0;i<stops.Length;i++)stops[i]=KeyInput(g,"종료 키 "+(i+1),12,24+i*23,82,21);
+            g=new Frame(editor,"잠시 멈춤 키",14,472,106,148);
+            for(int i=0;i<pauses.Length;i++)pauses[i]=KeyInput(g,"잠시 멈춤 키 "+(i+1),12,24+i*23,82,21);
+            g=new Frame(editor,"동작 키  (체크한 키는 잠시 멈춤 키를 누르는 동안 멈춤)",130,6,516,323);
+            Header(g,"멈춤",7,37);Header(g,"동작 키",46,72);Header(g,"동작 타입",126,123);
+            Header(g,"반복(ms)",258,76);Header(g,"랜덤(ms)",342,76);Header(g,"지연(ms)",426,76);
             for(int i=0;i<rules.Length;i++){
                 rules[i]=new RuleRow(g,i,Changed);
                 HelpKey(rules[i].Key);
                 tip.SetToolTip(rules[i].Delay,"시작 또는 일시정지 해제 후 첫 입력까지 기다리는 시간");
             }
-            g=new Frame(editor,"연속 키",188,335,600,209);
-            Header(g,"실행 키",12,104);Header(g,"동작 타입",128,114);Header(g,"입력 순서  ·  뗀 후 대기",264,265);
+            g=new Frame(editor,"연속 키",130,335,516,209);
+            Header(g,"실행 키",11,72);Header(g,"동작 타입",91,97);Header(g,"입력 순서  ·  뗀 후 대기",196,212);
             for(int i=0;i<steps.Length;i++)
             {
                 int index=i,y=50+i*30;
                 steps[i]=new List<SequenceStep>();
-                triggers[i]=KeyInput(g,"연속 "+(i+1)+" 실행 키",13,y,103);
-                modes[i]=new Choice(g,"연속 "+(i+1)+" 동작 타입",128,y,124,"반복","해제");
+                triggers[i]=KeyInput(g,"연속 "+(i+1)+" 실행 키",13,y,72);
+                modes[i]=new Choice(g,"연속 "+(i+1)+" 동작 타입",93,y,97,"반복","해제");
                 modes[i].SelectedIndexChanged+=Changed;
-                previews[i]=ActionButton(g,"",265,y,224,25,delegate { EditSequence(index); });
+                previews[i]=ActionButton(g,"",198,y,210,25,delegate { EditSequence(index); });
                 previews[i].TextAlign=ContentAlignment.MiddleLeft;
                 previews[i].AutoEllipsis=true;
                 previews[i].UseMnemonic=false;
                 previews[i].AccessibleName="연속 "+(i+1)+" 순서";
-                ActionButton(g,"편집",496,y,49,25,delegate { EditSequence(index); });
-                var clear=ActionButton(g,"×",551,y,34,25,delegate { ClearSequence(index); });
+                ActionButton(g,"편집",415,y,48,25,delegate { EditSequence(index); });
+                var clear=ActionButton(g,"×",469,y,33,25,delegate { ClearSequence(index); });
                 clear.AccessibleName="연속 "+(i+1)+" 지우기";
                 tip.SetToolTip(clear,"이 연속 키의 실행 키와 모든 단계를 지웁니다.");
             }
-            background=new CheckBox{Text="반복 실행 중 다른 창에서도 실행 키 감지",Bounds=Box(16,173,280,26),Font=FontAt(13,false)};
+            background=new CheckBox{Text="반복 중 다른 창에서도 실행 키 감지",Bounds=Box(14,173,247,26),Font=FontAt(13,false)};
             g.Controls.Add(background);
             background.CheckedChanged+=Changed;
             tip.SetToolTip(background,"기본은 대상 창에서만 감지합니다. 체크하면 일반 동작이 실행 중인 동안 다른 앱에서 누른 실행 키에도 반응합니다.");
-            Caption(g,"실행 키로 반복 시작·중지  ·  해제 시 순서 유지",298,172,297,27,Muted,12);
-            g=new Frame(editor,"랜덤 모드",188,550,123,70);
-            random=new CheckBox{Text="활성화",Bounds=Box(15,26,99,30)};
+            Caption(g,"실행 키로 시작·중지  ·  해제 시 순서 유지",265,172,245,27,Muted,12);
+            g=new Frame(editor,"랜덤 모드",130,550,114,70);
+            random=new CheckBox{Text="활성화",Bounds=Box(15,26,93,30)};
             g.Controls.Add(random);
             random.CheckedChanged+=Changed;
-            g=new Frame(editor,"동작할 프로그램명",323,550,465,70);
-            window=new Choice(g,"동작할 프로그램명",13,28,277,"디아블로 IV","Diablo IV");
+            g=new Frame(editor,"동작할 프로그램명",254,550,392,70);
+            window=new Choice(g,"동작할 프로그램명",13,28,226,"디아블로 IV","Diablo IV");
             window.SelectedIndexChanged+=Changed;
-            game=ActionButton(g,"게임 창 지정",303,24,148,34,ConnectGame);
-            fresh=ActionButton(this,"새파일",14,633,76,39,delegate { FileCommand("new"); });
-            load=ActionButton(this,"열기",93,633,76,39,delegate { FileCommand("open"); });
-            save=ActionButton(this,"저장",172,633,76,39,delegate { FileCommand("save"); });
-            saveAs=ActionButton(this,"다른 이름으로 저장",251,633,141,39,delegate { FileCommand("as"); });
-            demo=ActionButton(this,"테스트",412,633,93,39,ShowReceiver);
-            run=ActionButton(this,"반복 시작",511,633,175,39,delegate { if(Active)Stop("중지했습니다.");else StartRun(false,clock.ElapsedMilliseconds); });
-            ActionButton(this,"닫기",693,633,95,39,delegate {Close();});
+            game=ActionButton(g,"게임 창 지정",250,24,128,34,ConnectGame);
+            fresh=ActionButton(this,"새파일",14,633,60,39,delegate { FileCommand("new"); });
+            load=ActionButton(this,"열기",78,633,60,39,delegate { FileCommand("open"); });
+            save=ActionButton(this,"저장",142,633,60,39,delegate { FileCommand("save"); });
+            saveAs=ActionButton(this,"다른 이름으로 저장",206,633,136,39,delegate { FileCommand("as"); });
+            demo=ActionButton(this,"테스트",352,633,74,39,ShowReceiver);
+            run=ActionButton(this,"반복 시작",432,633,131,39,delegate { if(Active)Stop("중지했습니다.","중지 버튼");else StartRun(Keys.None,clock.ElapsedMilliseconds); });
+            ActionButton(this,"닫기",569,633,77,39,delegate {Close();});
             tip.SetToolTip(fresh,"Ctrl+N");tip.SetToolTip(load,"Ctrl+O");tip.SetToolTip(save,"Ctrl+S");tip.SetToolTip(saveAs,"Ctrl+Shift+S");
             tip.SetToolTip(run,"클릭하면 시작 좌표 없이 반복합니다. 좌표를 저장하려면 게임에서 시작 키를 누르세요.");
-            state=Caption(this,"",15,679,104,23,Accent,13,true);
-            meter=Caption(this,"",122,679,566,23,Muted,13);
-            modified=Caption(this,"",688,679,100,23,Amber,12);
+            state=Caption(this,"",15,679,92,23,Accent,13,true);
+            meter=Caption(this,"",107,679,449,23,Muted,13);
+            modified=Caption(this,"",558,679,88,23,Amber,12);
             modified.TextAlign=ContentAlignment.MiddleRight;
-            note=Caption(this,"",14,702,775,23,Muted,13);
             folder=AppDomain.CurrentDomain.BaseDirectory;
             Display(Profile.Default(),null);
             SetNote("키 칸을 클릭하고 원하는 키를 누르세요. × 또는 우클릭으로 지웁니다. 게임에서는 일반 창 모드를 사용하세요.",false);
@@ -320,13 +323,14 @@ namespace KeyWindow
         {
             WindowSession previous;
             try { previous=WindowSession.Read(statePath); }
-            catch(Exception) {
+            catch(Exception e) {
+                activity.Write("오류","상태 복원 실패 · "+e.Message);
                 SetNote("창 정보를 읽을 수 없어 기본 설정으로 시작했습니다.",true);
                 return;
             }
             if(previous==null)return;
             Rectangle area=Screen.FromRectangle(new Rectangle(previous.Position,Size)).WorkingArea;
-            FitScreen(802,731,area);
+            FitScreen(DesignWidth,DesignHeight,area);
             StartPosition=FormStartPosition.Manual;
             Location=WindowSession.Fit(previous.Position,Size,area);
             if(previous.LastIni==null)return;
@@ -334,9 +338,11 @@ namespace KeyWindow
             try{
                 var previousProfile=Profile.Read(lastIni);
                 Display(previousProfile,lastIni);
+                activity.Write("설정 복원",Path.GetFileName(lastIni));
                 if(!string.IsNullOrEmpty(previousProfile.ImportWarning))SetNote(previousProfile.ImportWarning,true);
             }
-            catch(Exception){
+            catch(Exception e){
+                activity.Write("오류","설정 복원 실패 · "+Path.GetFileName(lastIni)+" · "+e.Message);
                 Display(Profile.Default(),null);
                 SetNote("마지막 설정 파일을 열 수 없어 기본 설정으로 시작했습니다.  "+Path.GetFileName(lastIni),true);
             }
@@ -348,11 +354,13 @@ namespace KeyWindow
                 try {
                     new WindowSession{Position=bounds.Location,LastIni=lastIni}.Save(statePath);
                 }catch(Exception error){
+                    activity.Write("오류","상태 저장 실패 · "+error.Message);
                     if(e.CloseReason==CloseReason.UserClosing)
                         MessageBox.Show("창 위치와 마지막 설정 경로를 저장하지 못했습니다.\n"+error.Message,
                             "KeyWindow",MessageBoxButtons.OK,MessageBoxIcon.Warning);
                 }
             }
+            activity.Write("앱 종료",e.CloseReason.ToString());
             base.OnFormClosed(e);
         }
         protected override void Dispose(bool disposing)
@@ -369,6 +377,7 @@ namespace KeyWindow
         {
             if(IsDisposed || !IsHandleCreated)return;
             if(InvokeRequired){BeginInvoke(new Action(delegate{SessionChanged(sender,e);}));return;}
+            activity.Write("세션 변경",e.Reason.ToString());
             Stop("Windows 세션 변경으로 중지했습니다.");
         }
         void Header(Control p,string text,int x,int w){Caption(p,text,x,22,w,26,Ink,13);}
@@ -390,7 +399,7 @@ namespace KeyWindow
         }
         void HelpKey(KeyField k)
         {
-            tip.SetToolTip(k,"클릭 후 원하는 키를 누르세요. × 또는 우클릭으로 지웁니다.");
+            k.AttachHelp(tip);
             k.AcceptKey=delegate(Keys key){
                 string other=KeyConflict(key,k,false);
                 if(other==null)return true;
@@ -443,7 +452,7 @@ namespace KeyWindow
             if(Active)throw new InvalidOperationException("실행을 중지한 뒤 설정을 변경하세요.");
             if(p.Window!="디아블로 IV" && p.Window!="Diablo IV")throw new InvalidDataException("디아블로 IV 또는 Diablo IV용 프로필을 선택하세요.");
             p.Validate();
-            ResetBinding();
+            ResetBinding("프로필 변경");
             painting=true;
             try{
                 profile=p;path=file;
@@ -455,6 +464,7 @@ namespace KeyWindow
                 start.Value=p.Start;
                 for(int i=0;i<extraStarts.Length;i++)extraStarts[i].Value=p.ExtraStarts.ElementAtOrDefault(i);
                 for(int i=0;i<stops.Length;i++)stops[i].Value=p.Stops.ElementAtOrDefault(i);
+                MarkGlobalStop();
                 for(int i=0;i<pauses.Length;i++)pauses[i].Value=p.Pauses.ElementAtOrDefault(i);
                 var all=p.Rules.Concat(p.DisabledRules).ToArray();
                 for(int i=0;i<rules.Length;i++){
@@ -498,11 +508,18 @@ namespace KeyWindow
             p.Validate();
             return p;
         }
+        void MarkGlobalStop()
+        {
+            var first=stops.FirstOrDefault(field=>field.Value!=Keys.None);
+            foreach(var field in stops)field.GlobalStop=field==first;
+        }
         void Changed(object sender,EventArgs args)
         {
             if(painting || Active)return;
+            if(sender is KeyField)MarkGlobalStop();
+            if(!dirty)activity.Write("설정 변경","현재 프로필 편집");
             dirty=true;
-            if(sender==window && target!=null && !target.Demo)ResetBinding();
+            if(sender==window && target!=null && !target.Demo)ResetBinding("대상 프로그램 변경");
             if(engine!=null)engine=null;
             ResetSample();
             foreach(var row in rules)row.SetAvailability(random.Checked);
@@ -534,23 +551,26 @@ namespace KeyWindow
             try{
                 if(cmd=="save" || cmd=="as"){SaveFile(cmd=="as");return;}
                 if(!DiscardOrSave())return;
-                if(cmd=="new"){Display(Profile.Empty(),null);return;}
+                if(cmd=="new"){Display(Profile.Empty(),null);activity.Write("새 설정","빈 프로필 생성");return;}
                 using(var d=new OpenFileDialog{Filter="INPUT 설정 (*.ini)|*.ini",Title="설정 열기",RestoreDirectory=true,InitialDirectory=folder}){
                     if(d.ShowDialog(this)!=DialogResult.OK)return;
                     var next=Profile.Read(d.FileName);
                     Display(next,d.FileName);
+                    activity.Write("설정 열기",Path.GetFileName(d.FileName)+(next.IsLegacy ? " · 기존 INPUT 형식" : ""));
                     if(!string.IsNullOrEmpty(next.ImportWarning)){
+                        activity.Write("설정 경고",next.ImportWarning);
                         SetNote("일부 동작을 제외했습니다. 원본은 보존되며 새 이름으로 저장합니다.",true);
                         MessageBox.Show(this,next.ImportWarning+"\n\n새 이름으로 저장하세요. 원본은 변경되지 않습니다.","INI 가져오기",MessageBoxButtons.OK,MessageBoxIcon.Information);
                     }
                 }
-            }catch(Exception e){SetNote(e.Message,true);}
+            }catch(Exception e){activity.Write("오류","설정 열기 실패 · "+e.Message);SetNote(e.Message,true);}
             finally{busy=false;ResetSample();UpdateView();}
         }
         internal void WriteFile(string file)
         {
             var copy=ReadEditor();
             copy.Save(file);
+            activity.Write("설정 저장",Path.GetFileName(file));
             path=Path.GetFullPath(file);
             lastIni=path;
             folder=Path.GetDirectoryName(path);
@@ -575,6 +595,7 @@ namespace KeyWindow
                 WriteFile(file);
                 return true;
             }catch(Exception e){
+                activity.Write("오류","설정 저장 실패 · "+e.Message);
                 SetNote(e.Message,true);
                 MessageBox.Show(this,e.Message,"저장하지 못했습니다",MessageBoxButtons.OK,MessageBoxIcon.Warning);
                 return false;
@@ -589,14 +610,21 @@ namespace KeyWindow
         void ClosingForm(object sender,FormClosingEventArgs e)
         {
             timer.Stop();busy=true;
-            Stop("중지했습니다.");
+            Stop("중지했습니다.","헬퍼 종료 요청");
             if(e.CloseReason==CloseReason.UserClosing && !DiscardOrSave()){
+                activity.Write("종료 취소","설정 편집으로 복귀");
                 e.Cancel=true;busy=false;ResetSample();timer.Start();
             }
         }
         void ResetSample(){sampled=false;pressed.Clear();}
-        void ResetBinding()
+        string TargetInfo()
         {
+            return target==null ? "대상 미지정" :
+                target.Name+" PID="+target.Pid+" HWND=0x"+target.Window.ToInt64().ToString("X");
+        }
+        void ResetBinding(string reason)
+        {
+            if(target!=null)activity.Write("창 지정 해제",reason+" · "+TargetInfo());
             aim=null;target=null;engine=null;ResetSample();
             if(receiver!=null && !receiver.IsDisposed)receiver.Close();
             receiver=null;
@@ -604,7 +632,7 @@ namespace KeyWindow
         void ShowReceiver(object sender,EventArgs args)
         {
             if(Active)return;
-            ResetBinding();
+            ResetBinding("테스트 창 선택");
             try{
                 receiver=new ReceiverForm{StartPosition=FormStartPosition.Manual};
                 Rectangle area=Screen.FromControl(this).WorkingArea;
@@ -613,8 +641,12 @@ namespace KeyWindow
                 receiver.Location=new Point(x,Math.Max(area.Top,Math.Min(Top,area.Bottom-receiver.Height)));
                 receiver.Show(this);
                 target=Target.ForTest(receiver.Handle);
+                activity.Write("창 지정","테스트 창 열기 · "+TargetInfo());
                 SetNote("테스트 창을 클릭하고 시작 키 또는 연속 실행 키를 눌러 보세요. 입력은 테스트 창으로만 보냅니다.",false);
-            }catch(Exception e){ResetBinding();SetNote(e.Message,true);}
+            }catch(Exception e){
+                activity.Write("오류","테스트 창 열기 실패 · "+e.Message);
+                ResetBinding("테스트 창 오류");SetNote(e.Message,true);
+            }
             UpdateView();
         }
         void ConnectGame(object sender,EventArgs args)
@@ -624,10 +656,12 @@ namespace KeyWindow
         void SelectGame(Func<string,Target> finder,bool startup)
         {
             if(Active)return;
-            bool keepNotice=startup && (note.ForeColor==Amber || profile.ConvertedSequenceHold);
-            ResetBinding();
+            bool keepNotice=startup && (noticeError || profile.ConvertedSequenceHold);
+            string source=startup ? "자동" : "수동";
+            ResetBinding("게임 창 재지정");
             try{
                 target=finder(startup ? profile.Window : window.Text);
+                activity.Write("창 지정",source+" · "+TargetInfo());
                 if(!keepNotice){
                     if(target==null)SetNote("게임이 실행되면 ‘게임 창 지정’을 누르세요.",false);
                     else if(!target.Demo && OriginalRunning())SetNote("기존 INPUT을 종료한 뒤 시작하세요.",true);
@@ -635,7 +669,8 @@ namespace KeyWindow
                     else SetNote("일반 창에서 조준할 곳에 커서를 놓고 시작 키를 누르세요. Alt+Tab 후 다른 앱 위로 커서를 옮기세요.",false);
                 }
             }catch(Exception e){
-                ResetBinding();
+                activity.Write("오류",source+" 창 지정 실패 · "+e.Message);
+                ResetBinding("게임 창 지정 실패");
                 if(!keepNotice)SetNote(e.Message,true);
             }
             UpdateView();
@@ -653,43 +688,62 @@ namespace KeyWindow
         bool CanStart()
         {
             if(busy || target==null)return false;
-            if(!valid){SetNote(invalid,true);return false;}
+            if(!valid)return RejectStart(invalid);
+            if(!target.Valid || target.Hidden || target.Hung)
+                return RejectStart("대상 창 상태를 확인하고 다시 시작하세요.");
             if(!target.Demo && OriginalRunning()){
-                SetNote("기존 INPUT을 종료한 뒤 다시 시작하세요.",true);return false;
+                return RejectStart("기존 INPUT을 종료한 뒤 다시 시작하세요.");
             }
             return true;
         }
-        void StartRun(bool fromKey,long now)
+        bool RejectStart(string message)
         {
-            if((Active && !engine.SequenceOnly) || !CanStart())return;
+            activity.Write("시작 불가",message+" · "+TargetInfo());
+            SetNote(message,true);
+            return false;
+        }
+        bool StartRun(Keys startKey,long now)
+        {
+            if((Active && !engine.SequenceOnly) || !CanStart())return false;
+            bool fromKey=startKey!=Keys.None;
             try{
-                if(profile.Rules.Count==0){
-                    SetNote("실행할 동작 키를 지정하세요. 연속 키는 해당 실행 키를 누르면 바로 시작합니다.",true);
-                    return;
-                }
+                if(profile.Rules.Count==0)
+                    return RejectStart("실행할 동작 키를 지정하세요. 연속 키는 해당 실행 키를 누르면 바로 시작합니다.");
                 aim=fromKey ? AimSession.Capture(target) : null;
-                if(fromKey && target.IsGame && aim==null){
-                    SetNote("최대화를 풀고 일반 창 안에서 시작 키를 누르세요. 좌표 없이 실행하려면 ‘반복 시작’을 누르세요.",true);
-                    return;
-                }
+                if(fromKey && target.IsGame && aim==null)
+                    return RejectStart("최대화를 풀고 일반 창 안에서 시작 키를 누르세요. 좌표 없이 실행하려면 ‘반복 시작’을 누르세요.");
                 if(!Active)engine=new Engine(target,profile);
                 engine.Start(now,aim!=null && aim.Waiting);
+                activity.Write("시작",(fromKey ? KeyName(startKey) : "반복 시작 버튼")+" · "+TargetInfo()+
+                    " · "+Text+(aim==null ? "" : " · "+aim.Status));
                 UpdateView();
-            }catch(Exception e){Fail(e);UpdateView();}
+                return true;
+            }catch(Exception e){Fail(e);UpdateView();return false;}
         }
         void FinishRun()
         {
             var session=aim;
             aim=null;
-            try { if (Active) engine.Stop(); }
-            finally { if (session!=null) session.Restore(); }
+            Exception releaseError=null;
+            try { if(Active)engine.Stop(); }
+            catch(Exception e){releaseError=e;}
+            try { if(session!=null)session.Restore(); }
+            catch(Exception e){
+                if(releaseError==null)throw;
+                throw new InvalidOperationException(releaseError.Message+" "+e.Message,releaseError);
+            }
+            if(releaseError!=null)throw releaseError;
         }
-        void Stop(string message)
+        void Stop(string message,string reason=null)
         {
             if (Active)
             {
-                try { FinishRun(); SetNote(message,false); }
-                catch (Exception e) { Fail(e); }
+                try {
+                    FinishRun();
+                    activity.Write("중지",(reason ?? message)+" · "+TargetInfo());
+                    SetNote(message,false);
+                }
+                catch (Exception e) { Fail(new InvalidOperationException((reason ?? message)+" · "+e.Message,e)); }
             }
             UpdateView();
         }
@@ -701,14 +755,34 @@ namespace KeyWindow
                 try { FinishRun(); }
                 catch (Exception release) { reason+=" "+release.Message; }
             }
-            ResetBinding();
+            // A notification timeout or a temporary title change does not change window ownership.
+            // Stop the run in either case. Never look for a replacement window or resume on a held key.
+            bool keep=target!=null && target.StillOwned;
+            activity.Write("오류",e.GetType().Name+" · "+reason+" · "+TargetInfo());
+            if(keep){
+                engine=null;
+                paused=false;
+                ResetSample();
+            }else ResetBinding("대상 창 종료 또는 소유자 변경");
+            activity.Write("중지",reason+(keep ? " · 창 지정 유지" : " · 대상 미지정"));
             SetNote("중지  ·  "+reason,true);
         }
         void SetNote(string s,bool error)
         {
-            note.ForeColor=error ? Amber : Muted;
-            note.Text=s;
-            if(tip.GetToolTip(note)!=s)tip.SetToolTip(note,s);
+            notice=s;
+            noticeError=error;
+            UpdateMeter();
+        }
+        void UpdateMeter()
+        {
+            string label=target==null ? "‘게임 창 지정’ 또는 ‘테스트’를 선택하세요." :
+                target.Name+"  ·  "+((sampled ? previousForeground : target.Foreground) ? "활성" : "비활성");
+            if(Active && aim!=null)label+="    ·    "+aim.Status;
+            bool error=!Active && noticeError;
+            meter.ForeColor=error ? Amber : Muted;
+            meter.Text=error ? notice : label;
+            string hint=Active || string.IsNullOrEmpty(notice) ? label : notice;
+            if(tip.GetToolTip(meter)!=hint)tip.SetToolTip(meter,hint);
         }
         void UpdateView()
         {
@@ -718,16 +792,9 @@ namespace KeyWindow
             state.Text=running ? paused ? "일시정지" : engine.SequenceOnly ? "연속 실행 중" : "실행 중" :
                 !valid ? "설정 확인" : ready ? "준비" : "대상 미지정";
             state.ForeColor=running ? Accent : !valid ? Amber : Muted;
-            meter.Text=(ready ? target.Name+"  ·  "+(target.Foreground ? "활성" : "비활성") : "‘게임 창 지정’ 또는 ‘테스트’를 선택하세요.")+
-                (engine==null ? "" : "    ·    누름 "+engine.Count+"회"+
-                (running && engine.SequenceCount>0 ? "    ·    연속 "+string.Join(", ",profile.Sequences.Where(engine.IsSequenceRunning).Select(s=>KeyName(s.Trigger))) : "")+
-                (running && engine.FourHeld ? "    ·    4번 누름 유지" : ""));
             modified.Text=dirty ? "저장 안 됨" : "";
-            if(running){
-                string actions=string.Join("    ",profile.Rules.Select(r=>KeyName(r.Key)+" "+engine.PressCount(r.Key)+"회"));
-                SetNote((aim!=null ? aim.Status+"    ·    " : "")+
-                    (engine.SequenceOnly ? "연속 키 실행 중  ·  전체 중지 "+stop : actions),false);
-            }else if(!valid)SetNote(invalid,true);
+            if(!valid)SetNote(invalid,true);
+            else UpdateMeter();
             editor.Enabled=fresh.Enabled=load.Enabled=save.Enabled=saveAs.Enabled=demo.Enabled=!running;
             run.Enabled=running || (ready && valid);
             run.Text=running ? "중지  ("+stop+")" : "반복 시작";
@@ -745,18 +812,24 @@ namespace KeyWindow
         {
             if(busy || target==null)return;
             try{
-                if(!Active && now>=refreshAt && !target.Valid){
-                    ResetBinding();SetNote("대상 창이 닫혔거나 변경되었습니다. 창을 다시 지정하세요.",true);UpdateView();return;
+                if(!Active && now>=checkTargetAt){
+                    checkTargetAt=now+120;
+                    if(!target.StillOwned){
+                        ResetBinding("대상 창 종료 또는 소유자 변경");
+                        SetNote("대상 창이 닫혔거나 변경되었습니다. 창을 다시 지정하세요.",true);UpdateView();return;
+                    }
                 }
                 if(!valid)return;
                 bool canTrigger=foreground || (Active && !engine.SequenceOnly && profile.BackgroundTriggers);
                 bool sameContext=sampled && previousForeground==foreground;
-                bool startPressed=false;
+                bool focusChanged=sampled && !sameContext;
+                bool refresh=!sameContext;
+                Keys startKey=Keys.None;
                 var down=new HashSet<Keys>();
                 foreach(var key in profile.StartKeys){
                     if(!held(key))continue;
                     down.Add(key);
-                    if(foreground && sameContext && !pressed.Contains(key))startPressed=true;
+                    if(foreground && sameContext && !pressed.Contains(key))startKey=key;
                 }
                 foreach(var s in profile.Sequences)
                     if(s.Type==0 && canTrigger && held(s.Trigger))down.Add(s.Trigger);
@@ -773,31 +846,47 @@ namespace KeyWindow
                 bool pause=foreground && profile.Pauses.Any(held);
                 if(stopKey!=Keys.None){
                     if(Active)Stop(KeyName(stopKey)+" 키로 중지했습니다.");
+                    else if(refresh)UpdateView();
                     return;
                 }
                 bool wasRunning=Active;
-                if(startPressed && !pause && (!Active || engine.SequenceOnly))StartRun(true,now);
+                if(focusChanged && wasRunning)activity.Write("창 전환",foreground ? "대상 활성" : "대상 비활성");
+                if(startKey!=Keys.None && !pause && (!Active || engine.SequenceOnly) && !StartRun(startKey,now))return;
                 if(target==null)return;
                 foreach(var seq in profile.Sequences){
                     if(seq.Type!=0)continue;
                     if(!sameContext || !down.Contains(seq.Trigger) || last.Contains(seq.Trigger))continue;
                     if(pause && (!Active || !engine.IsSequenceRunning(seq)))continue;
-                    if(!Active){
+                    bool idle=!Active;
+                    if(idle){
                         if(!CanStart())return;
                         engine=new Engine(target,profile);
                     }
                     engine.StartSequence(seq,now);
+                    bool enabled=engine.IsSequenceRunning(seq);
+                    if(idle){
+                        activity.Write("시작","연속 키 단독 실행 · "+TargetInfo()+" · "+Text);
+                    }
+                    activity.Write("연속 키",KeyName(seq.Trigger)+(enabled ? " 시작" : " 해제"));
+                    if(!Active)activity.Write("중지","마지막 연속 키 해제 · "+TargetInfo());
+                    refresh=true;
                 }
                 if(Active){
+                    bool pauseChanged=paused!=pause;
+                    int updates=aim==null ? 0 : aim.Updates;
                     paused=pause;
                     if(aim!=null)aim.Tick(now,engine);
                     engine.Tick(now,paused,aim!=null && aim.Waiting);
+                    if(pauseChanged)activity.Write(paused ? "일시정지" : "재개",paused ? "잠시 멈춤 키" : "일시정지 해제");
+                    if(aim!=null && aim.Updates!=updates){
+                        activity.Write("조준",aim.Status+" · 창 위치 복원 완료");
+                        refresh=true;
+                    }
+                    refresh|=pauseChanged;
                 }
                 if(wasRunning && !Active)SetNote("연속 키를 중지했습니다.",false);
                 if(Active && receiver!=null && !receiver.IsDisposed)receiver.ShowSequences(profile,engine,now);
-                if(wasRunning!=Active || now>=refreshAt){
-                    refreshAt=now+120;UpdateView();
-                }
+                if(refresh || wasRunning!=Active)UpdateView();
             }catch(Exception e){Fail(e);UpdateView();}
         }
     }

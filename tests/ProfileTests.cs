@@ -122,8 +122,19 @@ class Test
         old.Save(path);
         Check(!Profile.Read(path).ConvertedSequenceHold && File.ReadAllText(path).Contains("SequenceType4=2"),"converted INI remains disabled");
         Console.WriteLine("PASS legacy sequence hold loads disabled, preserves steps and saves disabled");
-        foreach(Keys k in Enum.GetValues(typeof(Keys)))
-            if (Profile.IsSupported(k)) Check(Profile.ParseKey(Profile.KeyName(k))==k,"key "+k);
+        var supported=Enum.GetValues(typeof(Keys)).Cast<Keys>().Where(Profile.IsSupported).Distinct().ToList();
+        foreach(Keys k in supported)
+        {
+            Check(Profile.ParseKey(Profile.KeyName(k))==k,"compact key "+k);
+            Check(Profile.ParseKey(Profile.FullKeyName(k))==k,"legacy key "+k);
+            Check(Profile.KeyName(k).Length<=5,"long key "+k);
+        }
+        Check(Profile.KeyName(Keys.ShiftKey)=="SHFT" && Profile.KeyName(Keys.ControlKey)=="CTRL" &&
+            Profile.KeyName(Keys.Menu)=="ALT" && Profile.KeyName(Keys.Next)=="PgDn" &&
+            Profile.KeyName(Keys.Prior)=="PgUp","compact modifier and page labels");
+        Check(Profile.ParseKey("Ctrl")==Keys.ControlKey && Profile.ParseKey("RShift")==Keys.RShiftKey &&
+            Profile.ParseKey("PageDown")==Keys.Next && Profile.ParseKey("Num +")==Keys.Add,"legacy display aliases");
+        Console.WriteLine("PASS "+supported.Count+" distinct keyboard labels and legacy names round-trip");
         Check(Profile.ParseKey("VK_OEM_1")==Keys.OemSemicolon && Profile.ParseKey("VK_CONVERT")==Keys.IMEConvert
             && !Profile.IsSupported(Keys.Control|Keys.A) && !Profile.IsSupported(Keys.LButton),"key aliases");
         Console.WriteLine("PASS empty, disabled-only, sequence-only, mixed INI, all key names, sparse slots, random off");

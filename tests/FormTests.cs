@@ -76,7 +76,7 @@ namespace KeyWindow
                     var pauses=Get<KeyField[]>(m,"pauses");
                     var rules=Get<RuleRow[]>(m,"rules");
                     var triggers=Get<KeyField[]>(m,"triggers");
-                    var note=Get<Label>(m,"note");
+                    var note=Get<Label>(m,"meter");
                     RejectDuplicate(start,Keys.F2,note,"Primary start rejects an existing stop");
                     RejectDuplicate(extra[1],Keys.F8,note,"Additional start rejects another additional start");
                     RejectDuplicate(extra[3],Keys.F1,note,"Additional start rejects primary start");

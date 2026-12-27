@@ -389,7 +389,9 @@ namespace KeyWindow
             if (!Running) return;
             try
             {
-                if (!target.Valid || target.Hung) throw new InvalidOperationException("대상 창이 닫혔거나 바뀌었거나 응답하지 않습니다.");
+                if (!target.Valid) throw new InvalidOperationException(target.StillOwned ?
+                    "대상 창 제목을 확인하지 못했습니다." : "대상 창이 닫혔거나 소유자가 변경되었습니다.");
+                if (target.Hung) throw new InvalidOperationException("대상 창이 응답하지 않습니다.");
                 bool synced=SyncGameWindow(nowMs,waitForAim);
                 if (sequences.Count!=0)
                     TickSequences(nowMs,paused || waitForAim || !synced);

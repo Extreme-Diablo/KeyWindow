@@ -1,6 +1,7 @@
 # 로컬 설정과 개인 프로필
 /KeyWindow.state
 /KeyWindow.state.*.tmp
+/log/
 *.ini
 !/ini/연속키 예제.ini
 
@@ -12,6 +13,7 @@
 /tests/ProfileWork/
 /tests/Session-*/
 /tests/Startup-*/
+/tests/Activity-*/
 
 # 편집기별 설정
 /.vs/

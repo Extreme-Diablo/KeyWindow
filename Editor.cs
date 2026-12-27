@@ -11,7 +11,19 @@ namespace KeyWindow
     internal sealed class KeyField : Control
     {
         Keys value;
-        bool armed,hover;
+        bool armed,hover,globalStop;
+        ToolTip helpTip;
+        internal bool GlobalStop
+        {
+            get {return globalStop;}
+            set {
+                if(globalStop==value)return;
+                globalStop=value;
+                AccessibleDescription=value ? "다른 창에서도 작동하는 전역 종료 키" : null;
+                RefreshHelp();
+                Invalidate();
+            }
+        }
         internal event EventHandler Edited;
         internal Func<Keys,bool> AcceptKey;
         internal Keys Value
@@ -22,6 +34,7 @@ namespace KeyWindow
                 if (this.value==value)return;
                 this.value=value;
                 Text=value==Keys.None ? "" : Profile.KeyName(value);
+                RefreshHelp();
                 Invalidate();
                 if(Edited!=null)Edited(this,EventArgs.Empty);
             }
@@ -37,17 +50,31 @@ namespace KeyWindow
             Font=Surface.FontAt(13,false);
             parent.Controls.Add(this);
         }
+        internal void AttachHelp(ToolTip tip)
+        {
+            helpTip=tip;
+            RefreshHelp();
+        }
+        void RefreshHelp()
+        {
+            if(helpTip==null)return;
+            string hint=globalStop ? AccessibleDescription : "클릭 후 원하는 키를 누르세요. × 또는 우클릭으로 지웁니다.";
+            helpTip.SetToolTip(this,value==Keys.None ? hint : Profile.FullKeyName(value)+"  ·  "+hint);
+        }
+        const int ClearWidth=20;
         protected override void OnPaint(PaintEventArgs e)
         {
             e.Graphics.Clear(armed ? Color.FromArgb(47,82,108) : hover ? Color.FromArgb(97,97,97) : Surface.Edge);
             string s=armed ? "키 입력" : Text;
-            bool clear=!armed && value!=Keys.None;
-            var flags=TextFormatFlags.VerticalCenter|TextFormatFlags.Left|TextFormatFlags.SingleLine|TextFormatFlags.EndEllipsis|TextFormatFlags.NoPrefix;
-            TextRenderer.DrawText(e.Graphics,s,Font,new Rectangle(4,0,Width-(clear ? 23 : 6),Height),
+            bool clear=Enabled && !armed && value!=Keys.None;
+            var flags=TextFormatFlags.VerticalCenter|TextFormatFlags.Left|TextFormatFlags.SingleLine|TextFormatFlags.EndEllipsis|TextFormatFlags.NoPrefix|TextFormatFlags.NoPadding;
+            TextRenderer.DrawText(e.Graphics,s,Font,new Rectangle(3,0,Width-(clear ? ClearWidth+3 : 6),Height),
                 Enabled ? Surface.Ink : Color.Silver,flags);
-            if(clear && Enabled)
-                TextRenderer.DrawText(e.Graphics,"×",Font,new Rectangle(Width-20,0,19,Height),Color.LightGray,TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter);
-            if(Focused)ControlPaint.DrawBorder(e.Graphics,ClientRectangle,armed ? Surface.Accent : Color.Silver,ButtonBorderStyle.Solid);
+            if(clear)
+                TextRenderer.DrawText(e.Graphics,"×",Font,new Rectangle(Width-ClearWidth,0,ClearWidth,Height),
+                    Color.LightGray,TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter|TextFormatFlags.NoPadding);
+            if(globalStop)ControlPaint.DrawBorder(e.Graphics,ClientRectangle,Color.FromArgb(255,99,99),ButtonBorderStyle.Solid);
+            else if(Focused)ControlPaint.DrawBorder(e.Graphics,ClientRectangle,armed ? Surface.Accent : Color.Silver,ButtonBorderStyle.Solid);
         }
         protected override void OnMouseEnter(EventArgs e){base.OnMouseEnter(e);hover=true;Invalidate();}
         protected override void OnMouseLeave(EventArgs e){base.OnMouseLeave(e);hover=false;Invalidate();}
@@ -55,7 +82,7 @@ namespace KeyWindow
         {
             base.OnMouseDown(e);
             Focus();
-            if(e.Button==MouseButtons.Right || (e.Button==MouseButtons.Left && !armed && value!=Keys.None && e.X>=Width-21)){
+            if(e.Button==MouseButtons.Right || (e.Button==MouseButtons.Left && !armed && value!=Keys.None && e.X>=Width-ClearWidth)){
                 armed=false;
                 Value=Keys.None;
             }else if(e.Button==MouseButtons.Left)armed=true;
@@ -203,13 +230,13 @@ namespace KeyWindow
         {
             int y=51+index*29;
             string n="동작 "+(index+1)+" ";
-            Pause=new CheckBox{AccessibleName=n+"멈춤",Bounds=Surface.Box(15,y,28,25),CheckAlign=ContentAlignment.MiddleCenter};
+            Pause=new CheckBox{AccessibleName=n+"멈춤",Bounds=Surface.Box(12,y,28,25),CheckAlign=ContentAlignment.MiddleCenter};
             parent.Controls.Add(Pause);
-            Key=new KeyField(parent,n+"키",55,y,131,25);
-            Type=new Choice(parent,n+"타입",198,y,124,"반복","누르고있기","아무것도 안함");
-            Interval=new TimeField(parent,n+"반복",335,y,76);
-            Random=new TimeField(parent,n+"랜덤",422,y,76);
-            Delay=new TimeField(parent,n+"지연",509,y,76);
+            Key=new KeyField(parent,n+"키",48,y,72,25);
+            Type=new Choice(parent,n+"타입",128,y,124,"반복","누르고있기","아무것도 안함");
+            Interval=new TimeField(parent,n+"반복",260,y,74);
+            Random=new TimeField(parent,n+"랜덤",344,y,74);
+            Delay=new TimeField(parent,n+"지연",428,y,74);
             Key.Edited+=delegate {
                 if(Key.Value!=Keys.None && Type.SelectedIndex==0 && (Interval.Text=="0" || Interval.Text==""))Interval.Text="500";
                 change(Key,EventArgs.Empty);
@@ -259,6 +286,7 @@ namespace KeyWindow
             internal IEnumerable<Control> Controls {get{return new Control[]{Index,Key,Wait,Up,Down,Remove};}}
         }
         readonly List<StepLine> lines=new List<StepLine>();
+        readonly ToolTip tip=new ToolTip();
         readonly Panel rows;
         readonly KeyField trigger;
         readonly Label message;
@@ -276,7 +304,7 @@ namespace KeyWindow
             if(other==null && step && Profile.Overlaps(trigger.Value,key))other="현재 실행 키";
             if(other==null && !step && lines.Any(l=>Profile.Overlaps(l.Key.Value,key)))other="현재 연속 키의 단계";
             message.ForeColor=other==null ? Muted : Amber;
-            message.Text=other==null ? "입력 칸을 클릭한 뒤 사용할 키를 누르세요." :
+            message.Text=other==null ? "입력 칸을 클릭하고 키를 누르세요." :
                 "키 중복  ·  "+KeyName(key)+" 키는 ‘"+other+"’에서 이미 사용 중입니다.";
             return other==null;
         }
@@ -285,42 +313,50 @@ namespace KeyWindow
             this.conflict=conflict;
             slot=index;
             Text="연속 키 "+index+" 편집";
-            FitScreen(515,464);
+            FitScreen(460,464);
             StartPosition=FormStartPosition.CenterParent;
             Caption(this,"실행 키",16,13,75,28,Ink,14,true);
-            trigger=new KeyField(this,"연속 실행 키",92,14,115,26);
+            trigger=new KeyField(this,"연속 실행 키",92,14,72,26);
+            trigger.AttachHelp(tip);
             trigger.Value=key;
             trigger.AcceptKey=k=>Accept(k,false);
-            Caption(this,"동작 타입은 연속 키 한 줄 전체에 적용됩니다.",219,10,288,33,Muted,12);
+            Caption(this,"동작 타입은 한 줄 전체에 적용됩니다.",176,10,272,33,Muted,12);
             Caption(this,"순서",17,57,46,24,Muted,13);
-            Caption(this,"동작 키",67,57,133,24,Muted,13);
-            Caption(this,"뗀 후 대기 (ms)",207,57,136,24,Muted,13);
-            Caption(this,"순서 변경",343,57,124,24,Muted,13);
-            rows=new Panel{Bounds=Box(12,84,491,267),BackColor=Back,AutoScroll=true};
+            Caption(this,"동작 키",67,57,78,24,Muted,13);
+            Caption(this,"뗀 후 대기 (ms)",152,57,136,24,Muted,13);
+            Caption(this,"순서 변경",288,57,124,24,Muted,13);
+            rows=new Panel{Bounds=Box(12,84,436,267),BackColor=Back,AutoScroll=true};
             Controls.Add(rows);
             add=ActionButton(this,"+  단계 추가",16,360,132,32,delegate { AddLine(Keys.None,0); });
-            Caption(this,"최대 32단계  ·  마지막 대기를 마치면 첫 단계로 돌아갑니다.",156,358,349,36,Muted,12);
-            message=Caption(this,"입력 칸을 클릭한 뒤 사용할 키를 누르세요.",16,401,275,49,Muted,13);
-            ActionButton(this,"확인",305,407,94,38,Commit).BackColor=Color.FromArgb(0,101,175);
-            var cancel=ActionButton(this,"취소",406,407,94,38,delegate {DialogResult=DialogResult.Cancel;});
+            Caption(this,"최대 32단계  ·  마지막 대기 후 처음부터 반복",156,358,292,36,Muted,12);
+            message=Caption(this,"입력 칸을 클릭하고 키를 누르세요.",16,401,220,49,Muted,13);
+            message.TextChanged+=delegate {tip.SetToolTip(message,message.Text);};
+            ActionButton(this,"확인",250,407,94,38,Commit).BackColor=Color.FromArgb(0,101,175);
+            var cancel=ActionButton(this,"취소",351,407,94,38,delegate {DialogResult=DialogResult.Cancel;});
             CancelButton=cancel;
             foreach(var step in steps)AddLine(step.Key,step.WaitMs);
             if(lines.Count==0){AddLine(Keys.None,300);AddLine(Keys.None,0);}
             rows.AutoScrollPosition=Point.Empty;
+        }
+        protected override void Dispose(bool disposing)
+        {
+            if(disposing)tip.Dispose();
+            base.Dispose(disposing);
         }
         internal void AddLine(Keys key,int wait)
         {
             if(lines.Count>=32)return;
             var line=new StepLine();
             line.Index=Caption(rows,"",4,0,41,26,Muted,13,true);
-            line.Key=new KeyField(rows,"동작 키",55,0,127,26);
+            line.Key=new KeyField(rows,"동작 키",55,0,72,26);
+            line.Key.AttachHelp(tip);
             line.Key.Value=key;
             line.Key.AcceptKey=k=>Accept(k,true);
-            line.Wait=new TimeField(rows,"단계 대기",195,0,119);
+            line.Wait=new TimeField(rows,"단계 대기",140,0,119);
             line.Wait.Milliseconds=wait;
-            line.Up=ActionButton(rows,"↑",331,0,37,26,delegate { MoveLine(line,-1); });
-            line.Down=ActionButton(rows,"↓",373,0,37,26,delegate { MoveLine(line,1); });
-            line.Remove=ActionButton(rows,"삭제",415,0,53,26,delegate {
+            line.Up=ActionButton(rows,"↑",276,0,37,26,delegate { MoveLine(line,-1); });
+            line.Down=ActionButton(rows,"↓",318,0,37,26,delegate { MoveLine(line,1); });
+            line.Remove=ActionButton(rows,"삭제",360,0,53,26,delegate {
                 lines.Remove(line);
                 foreach(var c in line.Controls)c.Dispose();
                 PositionSteps(null);

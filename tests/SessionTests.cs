@@ -116,6 +116,13 @@ namespace KeyWindow
                 form.Close();
             }
         }
+        static void RemoveLogs(string dir)
+        {
+            string log=Path.Combine(dir,"log");
+            if(!Directory.Exists(log))return;
+            foreach(string file in Directory.GetFiles(log,"*.log"))File.Delete(file);
+            Directory.Delete(log,false);
+        }
         static void PortablePaths(string dir)
         {
             string oldRoot=Path.Combine(dir,"Input"), newRoot=Path.Combine(dir,"KeyWindow");
@@ -165,6 +172,7 @@ namespace KeyWindow
                 File.Delete(state);
                 File.Delete(ini);
                 Directory.Delete(Path.GetDirectoryName(ini),false);
+                RemoveLogs(Path.GetDirectoryName(state));
                 Directory.Delete(Path.GetDirectoryName(state),false);
             }
         }
@@ -182,6 +190,7 @@ namespace KeyWindow
             finally
             {
                 foreach(string file in new[]{first,second,state})if(File.Exists(file))File.Delete(file);
+                RemoveLogs(dir);
                 Directory.Delete(dir,false);
             }
         }
