@@ -38,7 +38,7 @@ namespace KeyWindow
         [DllImport("user32.dll", CharSet=CharSet.Unicode)]
         static extern int GetWindowText(IntPtr window, StringBuilder text, int n);
         [DllImport("user32.dll")]
-        static extern IntPtr GetForegroundWindow();
+        internal static extern IntPtr GetForegroundWindow();
         [DllImport("user32.dll")]
         static extern bool IsHungAppWindow(IntPtr window);
         [DllImport("user32.dll")]

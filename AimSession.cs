@@ -71,6 +71,7 @@ namespace KeyWindow
         [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr window,uint cmd);
         [DllImport("user32.dll")] static extern bool IsZoomed(IntPtr window);
         [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr window,int index);
+        [DllImport("user32.dll")] static extern int SetWindowLong(IntPtr window,int index,int value);
         [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
         [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr window,IntPtr after,int x,int y,int w,int h,uint flags);
         internal static bool TrySendPoint(IntPtr window,Point point,out int error)
@@ -188,6 +189,46 @@ namespace KeyWindow
             }
             internal string Method { get { return native ? "실제 최소화" : "화면 밖 이동"; } }
 
+            const int ExStyle=-20, NoActivate=0x08000000; // GWL_EXSTYLE, WS_EX_NOACTIVATE
+            const uint OrderOnly=0x213; // NOSIZE | NOMOVE | NOACTIVATE | NOOWNERZORDER
+            Target excluded;
+
+            // Windows picks the next active window even if it is entirely off screen.
+            // Exclude only this parked game for the duration of helper minimization.
+            internal bool BeginHelperMinimize()
+            {
+                if(excluded!=null || !Parked || native || !owner.StillOwned || owner.Minimized ||
+                    owner.Foreground || owner.Hidden || owner.Hung || RestoredExternally)return false;
+                var t=owner;
+                int style=GetWindowLong(t.Window,ExStyle);
+                if((style&NoActivate)!=0)return false;
+                int before=SetWindowLong(t.Window,ExStyle,style|NoActivate);
+                if((before&NoActivate)!=0)return false;
+                if((GetWindowLong(t.Window,ExStyle)&NoActivate)==0){
+                    // If the game rejects the style, at least prefer other open windows.
+                    if(t.StillOwned && !t.Foreground && Normal(t.Window))
+                        SetWindowPos(t.Window,new IntPtr(1),0,0,0,0,OrderOnly); // HWND_BOTTOM
+                    return false;
+                }
+                excluded=t;
+                return true;
+            }
+            internal bool EndHelperMinimize()
+            {
+                var t=excluded;
+                if(t==null)return true;
+                if(t.StillOwned){
+                    // Preserve any other style changes made by the game in the meantime.
+                    int style=GetWindowLong(t.Window,ExStyle);
+                    if((style&NoActivate)!=0){
+                        SetWindowLong(t.Window,ExStyle,style&~NoActivate);
+                        if((GetWindowLong(t.Window,ExStyle)&NoActivate)!=0)return false;
+                    }
+                }
+                excluded=null;
+                return true;
+            }
+
             internal static bool Reveal(Target target,IntPtr helper)
             {
                 // A native restore without activation can leave the game at the bottom
@@ -197,8 +238,7 @@ namespace KeyWindow
                     target.Minimized || target.Hidden || target.Hung)return false;
                 if(target.Foreground)return true;
                 var after=GetForegroundWindow()==helper ? helper : IntPtr.Zero; // HWND_TOP
-                const uint orderOnly=0x213; // NOSIZE | NOMOVE | NOACTIVATE | NOOWNERZORDER
-                return SetWindowPos(target.Window,after,0,0,0,0,orderOnly);
+                return SetWindowPos(target.Window,after,0,0,0,0,OrderOnly);
             }
 
             // A title-bar or taskbar minimize is already complete. Do not show the
@@ -249,6 +289,7 @@ namespace KeyWindow
 
             internal void Restore()
             {
+                EndHelperMinimize();
                 if(!Parked)return;
                 if(!owner.StillOwned){owner=null;return;}
                 var dpi=EnterPixels();

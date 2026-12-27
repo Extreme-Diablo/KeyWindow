@@ -233,7 +233,8 @@ namespace KeyWindow
         internal int TaskbarState { get { return !Active ? 0 : paused ? Yellow : Red; } }
         int displayedState;
         Target coloredGame;
-        bool gameHighlighted;
+        bool gameHighlighted,helperMinimized,gameParked,gameNative;
+        long taskbarRefreshAt;
         bool taskbarReady;
         ITaskbarList3 taskbar;
         Icon runningIcon,pausedIcon;
@@ -247,14 +248,17 @@ namespace KeyWindow
                 flags=running ? 2u : 0u,count=running ? 1u : 0u,timeout=250};
             FlashWindowEx(ref info);
         }
+        void QueueTaskbarRefresh()
+        {
+            // Explorer can clear both buttons at the end of a transition. Coalesce
+            // the related events, then reapply the current state once, not on every tick.
+            if(taskbarReady && TaskbarState!=0 && !Disposing && !IsDisposed)
+                taskbarRefreshAt=clock.ElapsedMilliseconds+400;
+        }
         protected override void OnDeactivate(EventArgs e)
         {
             base.OnDeactivate(e);
-            // Explorer clears the highlight when the user visits the helper.
-            if(!busy && TaskbarState==Red && IsHandleCreated && !Disposing)
-                BeginInvoke(new Action(delegate{
-                    if(!IsDisposed && !busy && !ContainsFocus && TaskbarState==Red)HighlightTab(Handle,true);
-                }));
+            QueueTaskbarRefresh();
         }
 
         static Icon StatusIcon(bool pause)
@@ -306,6 +310,13 @@ namespace KeyWindow
         void UpdateTaskbar(bool force=false)
         {
             int next=TaskbarState;
+            if(gameParked!=parking.Parked || gameNative!=parking.Native){
+                gameParked=parking.Parked;
+                gameNative=parking.Native;
+                QueueTaskbarRefresh();
+            }
+            if(next==0 || force)taskbarRefreshAt=0;
+            else if(next==Red && displayedState!=Red)QueueTaskbarRefresh();
             var gameTab=next!=0 && target!=null && target.IsGame && !target.Demo && target.StillOwned ? target : null;
             bool highlight=gameTab!=null && next==Red && !gameTab.Foreground;
             bool clear=displayedState==Red && next!=Red;
@@ -322,7 +333,6 @@ namespace KeyWindow
                 if(clear && IsHandleCreated)ClearHighlight(Handle);
                 Icon=next==Red ? runningIcon : next==Yellow ? pausedIcon : AppIcon;
                 if(!taskbarReady || !IsHandleCreated)return;
-                if(next==Red && !ContainsFocus)HighlightTab(Handle,true);
                 if(taskbar==null && next==0)return;
                 if(taskbar==null){
                     var type=Type.GetTypeFromCLSID(new Guid("56FDF344-FD6D-11D0-958A-006097C9A090"));
@@ -330,12 +340,16 @@ namespace KeyWindow
                     taskbar.HrInit();
                 }
                 SetTabProgress(Handle,next);
+                // The helper may still report ContainsFocus while another application
+                // owns the foreground. Apply attention after the shell's progress update.
+                if(next==Red && (helperMinimized || Target.GetForegroundWindow()!=Handle))
+                    HighlightTab(Handle,true);
                 if(gameTab!=null && gameTab.StillOwned){
                     coloredGame=gameTab;
                     if(clear && gameHighlighted && !gameTab.Foreground)ClearHighlight(gameTab.Window);
+                    SetTabProgress(gameTab.Window,next);
                     if(highlight)HighlightTab(gameTab.Window,true);
                     gameHighlighted=highlight;
-                    SetTabProgress(gameTab.Window,next);
                 }
             }catch(Exception e){
                 // Explorer can be unavailable or restarting. Never interrupt input for a display failure.
@@ -345,6 +359,22 @@ namespace KeyWindow
         }
         protected override void WndProc(ref Message m)
         {
+            const int WM_SIZE=5, SIZE_MINIMIZED=1;
+            if(m.Msg==WM_SIZE && !Disposing && !IsDisposed){
+                bool minimized=m.WParam.ToInt64()==SIZE_MINIMIZED;
+                if(helperMinimized!=minimized){
+                    helperMinimized=minimized;
+                    // WM_SIZE precedes the choice of the next active window, including
+                    // minimization from the taskbar without a system menu command.
+                    if(minimized && parking.BeginHelperMinimize()){
+                        BeginInvoke(new Action(delegate{
+                            if(!parking.EndHelperMinimize())
+                                activity.Write("게임 창","자동 선택 제외 해제 실패 · 복구 시 재시도");
+                        }));
+                    }
+                    QueueTaskbarRefresh();
+                }
+            }
             base.WndProc(ref m);
             if(taskbarCreated!=0 && m.Msg==taskbarCreated && !IsDisposed){
                 ReleaseTaskbar();
@@ -354,7 +384,9 @@ namespace KeyWindow
         }
         protected override void OnHandleDestroyed(EventArgs e)
         {
+            parking.EndHelperMinimize();
             try{ClearGameTab();}catch(COMException){ }
+            taskbarRefreshAt=0;
             taskbarReady=false;
             ReleaseTaskbar();
             base.OnHandleDestroyed(e);
@@ -1066,7 +1098,9 @@ namespace KeyWindow
         void Pulse(object sender,EventArgs args)
         {
             if(busy || target==null)return;
-            SampleControls(target.Foreground,Held,clock.ElapsedMilliseconds);
+            long now=clock.ElapsedMilliseconds;
+            SampleControls(target.Foreground,Held,now);
+            if(taskbarRefreshAt!=0 && now>=taskbarRefreshAt)UpdateTaskbar(true);
         }
         internal void SampleControls(bool foreground,Func<Keys,bool> held,long now)
         {
@@ -1132,7 +1166,12 @@ namespace KeyWindow
                     return;
                 }
                 bool wasRunning=Active;
-                if(focusChanged && wasRunning)activity.Write("창 전환",foreground ? "대상 활성" : "대상 비활성");
+                if(focusChanged && wasRunning){
+                    activity.Write("창 전환",foreground ? "대상 활성" : "대상 비활성");
+                    // Game -> another application never deactivates the helper.
+                    // Refresh both buttons even when the run and target are unchanged.
+                    QueueTaskbarRefresh();
+                }
                 if(startKey!=Keys.None && !pause && (!Active || engine.SequenceOnly) && !StartRun(startKey,now))return;
                 if(target==null)return;
                 foreach(var seq in profile.Sequences){
@@ -1166,6 +1205,7 @@ namespace KeyWindow
                     if(pauseChanged)activity.Write(paused ? "일시정지" : "재개",paused ? "잠시 멈춤 키" : "일시정지 해제");
                     if(aim!=null && aim.Updates!=updates){
                         activity.Write("조준",aim.Status+" · 창 위치 복원 완료");
+                        QueueTaskbarRefresh();
                         refresh=true;
                     }
                     if(!foreground && Active && autoPark.Checked && !keepVisible && !parking.Parked &&

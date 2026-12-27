@@ -12,6 +12,9 @@ namespace KeyWindow
         [DllImport("user32.dll")] static extern IntPtr MonitorFromWindow(IntPtr window,uint flags);
         [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr window);
         [DllImport("user32.dll")] static extern bool IsIconic(IntPtr window);
+        [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr window,int index);
+        [DllImport("user32.dll")] static extern int SetWindowLong(IntPtr window,int index,int style);
+        [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr window,int msg,IntPtr wp,IntPtr lp);
         [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr window,int command);
         [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
         [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr window,uint command);
@@ -432,6 +435,67 @@ namespace KeyWindow
             }
             return false;
         }
+        static void MinimizeHelperWhileParked()
+        {
+            using(var game=new PrivateGame())
+            using(var cover=new PrivateGame())
+            using(var f=new MainForm())
+            {
+                Field<Timer>(f,"timer").Stop();
+                cover.Show();
+                game.Show();
+                Application.DoEvents();
+                Bind(f,GameTarget(game));
+                var toggle=Field<Button>(f,"parkToggle");
+                var home=game.Bounds;
+                Click(Field<Button>(f,"run"));
+                Sample(f,1000,false);
+                var engine=Field<Engine>(f,"engine");
+                // Reproduce the ordering after manual recovery without taking focus.
+                Check(SetWindowPos(game.Handle,IntPtr.Zero,0,0,0,0,0x213) && Above(game.Handle,cover.Handle),
+                    "The game starts above the other application before off-screen parking");
+                var foreground=GetForegroundWindow();
+                Click(toggle);
+                var parking=Field<AimSession.Parking>(f,"parking");
+                const int exStyle=-20,noActivate=0x08000000;
+                int original=GetWindowLong(game.Handle,exStyle);
+                Check(Outside(game) && (original&noActivate)!=0 && !parking.BeginHelperMinimize() &&
+                    parking.EndHelperMinimize() && original==GetWindowLong(game.Handle,exStyle),
+                    "A window already excluded from activation keeps its original style");
+
+                // Only remove the no-activate bit on our transparent, already parked test window.
+                // Model both the minimize notification and the following message loop turn.
+                SetWindowLong(game.Handle,exStyle,original&~noActivate);
+                Check((GetWindowLong(game.Handle,exStyle)&noActivate)==0,
+                    "The parked test window is eligible for activation before helper minimization");
+                typeof(MainForm).GetField("taskbarReady",Private).SetValue(f,true);
+                SendMessage(f.Handle,5,new IntPtr(1),IntPtr.Zero); // WM_SIZE, SIZE_MINIMIZED
+                Check((GetWindowLong(game.Handle,exStyle)&noActivate)!=0 && foreground==GetForegroundWindow() &&
+                    Field<long>(f,"taskbarRefreshAt")>0,
+                    "Minimizing the helper temporarily excludes the parked game and schedules a tab refresh");
+                Application.DoEvents();
+                Check(GetWindowLong(game.Handle,exStyle)==(original&~noActivate) && Outside(game) &&
+                    Above(game.Handle,cover.Handle) && foreground==GetForegroundWindow(),
+                    "The next message loop turn restores activation and preserves window order and focus");
+                SetWindowLong(game.Handle,exStyle,original);
+                int repeats=game.AcceptedRepeats;
+                f.WindowState=FormWindowState.Minimized;
+                for(int t=1100;t<=2600;t+=100)Sample(f,t,false);
+                Check(!f.Visible && f.WindowState==FormWindowState.Minimized && Outside(game) &&
+                    !cover.ReceivedFocus && toggle.Text=="복구",
+                    "The game remains parked while the helper is minimized");
+                Check(engine.Running && engine.FourHeld && game.AcceptedRepeats>repeats &&
+                    game.AcceptedFours==1 && game.FourUps==0,
+                    "A minimized helper continues repeats without releasing or duplicating the D4 hold");
+                Sample(f,2700,true);
+                Check(!Outside(game) && game.Bounds==home && engine.Running && toggle.Text=="최소화",
+                    "Selecting the game restores its position even while the helper is minimized");
+                Check(!parking.BeginHelperMinimize(),"A visible game is never excluded from activation");
+                Click(Field<Button>(f,"run"));
+                Check(Field<long>(f,"taskbarRefreshAt")==0 && f.TaskbarState==0,
+                    "Stop cancels a queued taskbar refresh before it can repaint either button");
+            }
+        }
         static void RestoreAboveCover(bool windowsMinimize,bool running)
         {
             using(var game=new PrivateGame())
@@ -548,6 +612,7 @@ namespace KeyWindow
                 WindowsMinimizeAfterReturn(true,true);
                 WindowsMinimizeAfterReturn(false,false);
                 WindowsMinimizeAfterReturn(true,false);
+                MinimizeHelperWhileParked();
                 RestoreAboveCover(true,false);
                 RestoreAboveCover(true,true);
                 RestoreAboveCover(false,false);

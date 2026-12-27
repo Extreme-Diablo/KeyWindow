@@ -95,9 +95,20 @@ namespace KeyWindow
                 Sample(form,start+540,true);
                 Check(state.Text=="실행 중" && noPressCounts(),"Resume updates the status immediately");
                 Check(form.TaskbarState==4,"Releasing pause restores the red taskbar color");
+                // Simulate an existing taskbar button on the hidden test form. Only
+                // inspect the scheduled refresh, without asking Explorer to flash it.
+                var ready=typeof(MainForm).GetField("taskbarReady",Private);
+                var due=typeof(MainForm).GetField("taskbarRefreshAt",Private);
+                ready.SetValue(form,true);
                 Sample(form,start+560,false);
                 Check(meter.Text.Contains("비활성") && noPressCounts(),"Focus loss updates the status immediately");
+                Check((long)due.GetValue(form)>0,"Switching directly from the game to another app queues both tab highlights");
+                due.SetValue(form,0L);
+                Sample(form,start+570,false);
+                Check((long)due.GetValue(form)==0,"Stable background input does not repeatedly flash the taskbar");
                 Sample(form,start+580,true);
+                Check((long)due.GetValue(form)>0,"Returning to the game refreshes the inactive helper button");
+                ready.SetValue(form,false);
                 Check(meter.Text.Contains("활성") && !meter.Text.Contains("비활성") && noPressCounts(),
                     "Focus return updates the status immediately");
                 int second=engine.Count;
