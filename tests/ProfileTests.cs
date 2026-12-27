@@ -89,7 +89,6 @@ class Test
         p.Start=Keys.F2;
         p.Stops[0]=Keys.F8;
         p.Pauses.Add(Keys.Escape);
-        p.BackgroundTriggers=true;
         p.MinPress=23;
         p.MaxPress=68;
         p.RandomEnabled=false;
@@ -100,7 +99,7 @@ class Test
         p.Sequences.Add(s);
         p.Save(path);
         p=Profile.Read(path);
-        Check(p.Rules.Count==0 && p.Sequences.Count==1 && p.BackgroundTriggers && p.Start==Keys.F2 && p.Stops[0]==Keys.F8,"sequence only, remap stop");
+        Check(p.Rules.Count==0 && p.Sequences.Count==1 && p.Start==Keys.F2 && p.Stops[0]==Keys.F8,"sequence only, remap stop");
         s=p.Sequences.Single();
         Check(s.Trigger==Keys.F9 && s.Type==2 && s.Slot==4 && s.Steps.Select(step=>step.Key).SequenceEqual(new[]{Keys.A,Keys.Oemcomma,Keys.A})
             && s.Steps.Select(step=>step.WaitMs).SequenceEqual(new[]{200,20,0}),"sequence round-trip");
@@ -112,6 +111,7 @@ class Test
         Check(a.Slot==2 && a.Interval==520 && a.Pause && a.RandomMs==76 && a.Delay==45 && a.PressMs==35,"mixed rows");
         Check(!q.RandomEnabled && q.MinPress==23 && q.MaxPress==68 && q.Sequences.Single().Slot==4,"native settings");
         string setting=File.ReadAllText(path);
+        Check(!setting.Contains("BackgroundTriggers"),"new profiles omit the old background trigger option");
         Check(setting.Contains("TypeSkill8=2") && setting.Contains("KeyStart=VK_F2") && setting.Contains("SequenceType4=2") && setting.Contains("KeySkillBoost4=\r\n")
             && setting.Contains("ClickPass20=\r\n") && setting.Contains("Steps4=A:200,VK_OEM_COMMA:20,A:0"),"native and original names");
         File.WriteAllText(path,setting.Replace("SequenceType4=2","SequenceType4=1"),Encoding.Unicode);

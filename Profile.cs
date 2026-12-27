@@ -46,7 +46,7 @@ namespace KeyWindow
         internal List<Keys> Stops = new List<Keys>(), Pauses = new List<Keys>();
         internal List<KeyRule> Rules = new List<KeyRule>(), DisabledRules = new List<KeyRule>();
         internal List<KeySequence> Sequences = new List<KeySequence>();
-        internal bool RandomEnabled=true, BackgroundTriggers, IsLegacy;
+        internal bool RandomEnabled=true, IsLegacy;
         internal int MinPress = 30, MaxPress = 90;
         const int MaxTime = 86400000;
         static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
@@ -392,12 +392,12 @@ namespace KeyWindow
             {
                 if (Get(ext,"FormatVersion")!="1")
                     throw new InvalidDataException("지원하지 않는 KeyWindow 파일 버전입니다.");
+                // Accept the old BackgroundTriggers name for validation only.
                 foreach (var entry in ext)
                     if (!Regex.IsMatch(entry.Key.ToUpperInvariant(),@"^(FORMATVERSION|MINPRESS|MAXPRESS|BACKGROUNDTRIGGERS|EXTRASTART[2-5]|TRIGGER[1-4]|SEQUENCETYPE[1-4]|STEPS[1-4]|PRESSMS[1-9])$"))
                         throw new InvalidDataException("알 수 없는 KeyWindow 설정입니다. "+entry.Key);
                 p.MinPress=Number(ext,"MinPress",1,10000,p.MinPress);
                 p.MaxPress=Number(ext,"MaxPress",p.MinPress,10000,Math.Max(p.MaxPress,p.MinPress));
-                p.BackgroundTriggers=Number(ext,"BackgroundTriggers",0,1,0)==1;
                 for (int i=2;i<=5;i++)
                 {
                     string start=Get(ext,"ExtraStart"+i);
@@ -514,7 +514,6 @@ namespace KeyWindow
             data.AppendLine("FormatVersion=1");
             data.AppendLine("MinPress="+MinPress.ToString(Inv));
             data.AppendLine("MaxPress="+MaxPress.ToString(Inv));
-            data.AppendLine("BackgroundTriggers="+Flag(BackgroundTriggers));
             for (int i=0;i<ExtraStarts.Count;i++)
                 data.AppendLine("ExtraStart"+(i+2).ToString(Inv)+"="+KeyCode(ExtraStarts[i]));
             for (int i=1;i<=rows.Length;i++)

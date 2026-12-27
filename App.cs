@@ -216,7 +216,7 @@ namespace KeyWindow
         readonly Choice[] modes=new Choice[4];
         readonly List<SequenceStep>[] steps=new List<SequenceStep>[4];
         readonly Button[] previews=new Button[4];
-        readonly CheckBox random,background;
+        readonly CheckBox random;
         readonly Choice window;
         readonly Button fresh,load,save,saveAs,game,demo,run;
         readonly Label state,meter,modified;
@@ -280,11 +280,7 @@ namespace KeyWindow
                 clear.AccessibleName="연속 "+(i+1)+" 지우기";
                 tip.SetToolTip(clear,"이 연속 키의 실행 키와 모든 단계를 지웁니다.");
             }
-            background=new CheckBox{Text="반복 중 다른 창에서도 실행 키 감지",Bounds=Box(14,173,247,26),Font=FontAt(13,false)};
-            g.Controls.Add(background);
-            background.CheckedChanged+=Changed;
-            tip.SetToolTip(background,"기본은 대상 창에서만 감지합니다. 체크하면 일반 동작이 실행 중인 동안 다른 앱에서 누른 실행 키에도 반응합니다.");
-            Caption(g,"실행 키로 시작·중지  ·  해제 시 순서 유지",265,172,245,27,Muted,12);
+            Caption(g,"실행 키는 대상 창에서만 작동합니다. ‘해제’를 선택해도 순서는 유지됩니다.",13,172,490,27,Muted,13);
             g=new Frame(editor,"랜덤 모드",130,550,114,70);
             random=new CheckBox{Text="활성화",Bounds=Box(15,26,93,30)};
             g.Controls.Add(random);
@@ -480,7 +476,6 @@ namespace KeyWindow
                 }
                 window.SelectedItem=p.Window;
                 random.Checked=p.RandomEnabled;
-                background.Checked=p.BackgroundTriggers;
                 valid=true;invalid=null;dirty=false;
             }finally{painting=false;}
             if(p.ConvertedSequenceHold)
@@ -492,7 +487,7 @@ namespace KeyWindow
         {
             var starts=new[]{start}.Concat(extraStarts).Select(k=>k.Value).Where(k=>k!=Keys.None).ToArray();
             var p=new Profile{Name=Text,Start=starts.FirstOrDefault(),Window=window.Text,RandomEnabled=random.Checked,
-                BackgroundTriggers=background.Checked,MinPress=profile.MinPress,MaxPress=profile.MaxPress,IsLegacy=profile.IsLegacy};
+                MinPress=profile.MinPress,MaxPress=profile.MaxPress,IsLegacy=profile.IsLegacy};
             p.ExtraStarts.AddRange(starts.Skip(1));
             p.Stops.AddRange(stops.Select(k=>k.Value).Where(k=>k!=Keys.None));
             p.Pauses.AddRange(pauses.Select(k=>k.Value).Where(k=>k!=Keys.None));
@@ -813,14 +808,12 @@ namespace KeyWindow
                     }
                 }
                 if(!valid)return;
-                bool canTrigger=foreground || (Active && !engine.SequenceOnly && profile.BackgroundTriggers);
                 bool sameContext=sampled && previousForeground==foreground;
                 bool focusChanged=sampled && !sameContext;
                 bool refresh=!sameContext;
                 Keys startKey=Keys.None,stopKey=Keys.None;
                 var down=new HashSet<Keys>();
                 // On focus return, remember held keys without treating them as new presses.
-                // The background option applies only to sequence triggers.
                 if(foreground){
                     foreach(var key in profile.StartKeys){
                         if(!held(key))continue;
@@ -837,9 +830,9 @@ namespace KeyWindow
                         }
                         if(sameContext && !pressed.Contains(key) && stopKey==Keys.None)stopKey=key;
                     }
+                    foreach(var s in profile.Sequences)
+                        if(s.Type==0 && held(s.Trigger))down.Add(s.Trigger);
                 }
-                foreach(var s in profile.Sequences)
-                    if(s.Type==0 && canTrigger && held(s.Trigger))down.Add(s.Trigger);
                 var last=new HashSet<Keys>(pressed);
                 pressed.Clear();pressed.UnionWith(down);
                 previousForeground=foreground;sampled=true;
@@ -858,6 +851,7 @@ namespace KeyWindow
                     if(seq.Type!=0)continue;
                     if(!sameContext || !down.Contains(seq.Trigger) || last.Contains(seq.Trigger))continue;
                     if(pause && (!Active || !engine.IsSequenceRunning(seq)))continue;
+                    if(target.IsGame && !target.Foreground)break;
                     bool idle=!Active;
                     if(idle){
                         if(!CanStart())return;

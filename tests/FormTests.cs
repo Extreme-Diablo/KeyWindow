@@ -178,7 +178,10 @@ namespace KeyWindow
                 m.Display(p,null);
                 string file=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"테스트.연속키.ini");
                 m.WriteFile(file);
+                // Even a profile that previously opted in must ignore triggers outside the target.
+                File.AppendAllText(file,"BackgroundTriggers=1\r\n",System.Text.Encoding.Unicode);
                 m.Display(Profile.Read(file),file);
+                File.Delete(file);
                 p=m.ReadEditor();
                 Expect(m.Text=="테스트.연속키" && p.DisabledRules.Single().Slot==4 && p.DisabledRules.Single().Interval==231 && p.Sequences.Select(s=>s.Type).SequenceEqual(new[]{0,0,2}),"Save, reopen, exact stem, disabled rows and two sequence modes");
                 var modes=Get<Choice[]>(m,"modes");
@@ -216,7 +219,7 @@ namespace KeyWindow
                 Expect(engine.Running && !engine.SequenceOnly && engine.SequenceCount==1 && Held(receiver).Contains("F2") && Held(receiver).Contains("A"),"Reassigned start and sequence run together");
                 Draw(m,"running");
                 Sample(m,630,false);Sample(m,645,false,Keys.F5,Keys.F2);
-                Expect(engine.Running && engine.SequenceCount==1,"Background typing cannot toggle by default or stop a remapped run");
+                Expect(engine.Running && engine.SequenceCount==1,"Typing in another app cannot toggle off an active sequence");
                 Sample(m,660,false,Keys.F8);
                 Expect(engine.Running && engine.SequenceCount==1 && Held(receiver).Contains("F2"),
                     "A custom stop key in another app cannot stop regular input or a sequence");
@@ -224,14 +227,21 @@ namespace KeyWindow
                 Expect(engine.Running && engine.SequenceCount==1,"Held custom stop stays ignored after focus returns");
                 Sample(m,675,true);Sample(m,680,true,Keys.F8);
                 Expect(!engine.Running && Held(receiver)=="—","Custom stop releases all on a fresh foreground press");
-                Get<CheckBox>(m,"background").Checked=true;
-                Sample(m,700,true);Sample(m,715,true,Keys.F7);Sample(m,730,false);Sample(m,745,false,Keys.F6);
-                Expect(Get<Engine>(m,"engine").SequenceCount==1,"Opt-in foreground-independent trigger during normal run");
-                Sample(m,760,false);Sample(m,775,false,Keys.F8);
-                Expect(Get<Engine>(m,"engine").SequenceCount==1 && Held(receiver).Contains("F2"),
-                    "Background sequence opt-in does not enable background stop keys");
-                Sample(m,780,true);Sample(m,790,true,Keys.F8);
-                Expect(!Get<Engine>(m,"engine").Running && Held(receiver)=="—","Foreground stop also clears the background-triggered sequence");
+                Sample(m,685,true);Sample(m,690,true,Keys.F7);
+                engine=Get<Engine>(m,"engine");
+                Sample(m,695,false);Sample(m,700,false,Keys.F6);
+                Expect(engine.Running && engine.SequenceCount==0,"A trigger in another app cannot start a sequence during normal input");
+                Sample(m,705,true,Keys.F6);Sample(m,710,true,Keys.F6);
+                Expect(engine.SequenceCount==0,"A trigger held across focus return must be released first");
+                Sample(m,715,true);Sample(m,720,true,Keys.F6);
+                Expect(engine.SequenceCount==1 && Held(receiver).Contains("C"),"A fresh trigger in the target starts the sequence");
+                Sample(m,725,false);Sample(m,750,false,Keys.F6);Sample(m,770,false,Keys.F6);
+                Expect(engine.SequenceCount==1 && engine.PressCount(Keys.C)==2,"The sequence keeps repeating while its trigger is pressed in another app");
+                Sample(m,775,true,Keys.F6);Sample(m,780,true,Keys.F6);
+                Expect(engine.SequenceCount==1,"A trigger held on focus return cannot toggle off the sequence");
+                Sample(m,785,true);Sample(m,790,true,Keys.F6);
+                Expect(engine.Running && engine.SequenceCount==0 && Held(receiver)=="F2","A fresh trigger in the target stops only the sequence");
+                Sample(m,795,true,Keys.F8);
                 Sample(m,800,true);Sample(m,815,true,Keys.F5);
                 engine=Get<Engine>(m,"engine");
                 Sample(m,830,true,Keys.F7);

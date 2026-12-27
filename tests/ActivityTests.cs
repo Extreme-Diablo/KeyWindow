@@ -210,9 +210,9 @@ namespace KeyWindow
                 long size=LogSize(log);
                 for(int i=1;i<=200;i++)Sample(form,860+i*100,true);
                 Check(Active(form) && LogSize(log)==size,"Repeated output without transitions adds no log entries");
-                bool readStop=false;
-                form.SampleControls(false,k=>{if(profile.Stops.Contains(k))readStop=true;return true;},21000);
-                Check(!readStop && Active(form),"Stop keys are not polled while another app has focus");
+                bool readControl=false;
+                form.SampleControls(false,k=>{readControl=true;return true;},21000);
+                Check(!readControl && Active(form),"Control keys including sequence triggers are not polled while another app has focus");
                 Sample(form,21030,true,Keys.F2);
                 Sample(form,21060,true,Keys.F2);
                 Check(Active(form),"A stop held on focus return must be released first");
