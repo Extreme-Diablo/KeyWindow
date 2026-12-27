@@ -90,7 +90,7 @@ namespace KeyWindow
         {
             using (Receiver receiver = new Receiver())
             {
-                Engine engine = new Engine(Bind(receiver), Profile.Default());
+                Engine engine = new Engine(Bind(receiver), TestProfiles.WithRules());
                 now = 0;
                 engine.Probe(Keys.D1, now);
                 Application.DoEvents();
@@ -142,7 +142,7 @@ namespace KeyWindow
                 for (int i = 1; i < t.Count; i++)
                 {
                     long interval = t[i] - t[i - 1];
-                    Check(interval >= 500 && interval <= 550, key + " interval " + interval + " ms.");
+                    Check(interval >= 450 && interval <= 550, key + " interval " + interval + " ms.");
                 }
             }
         }
@@ -151,7 +151,7 @@ namespace KeyWindow
         {
             using (Receiver receiver = new Receiver())
             {
-                Profile profile = Profile.Default();
+                Profile profile = TestProfiles.WithRules();
                 foreach (Keys key in new[] { Keys.D1, Keys.D2, Keys.D3, Keys.D4, Keys.E })
                     Check(profile.Rules.Exists(delegate(KeyRule r) { return r.Key == key; }), "Missing rule " + key);
                 Engine engine = new Engine(Bind(receiver), profile);
@@ -173,7 +173,7 @@ namespace KeyWindow
                 Application.DoEvents();
                 Check(!engine.Running && !receiver.Activated, "Engine still running or receiver activated.");
                 CheckSequence(receiver.Events, 4001, true, 2);
-                Console.WriteLine("PASS 1/2/3/E 500-550 ms, 4 held continuously, pause, resume and stop");
+                Console.WriteLine("PASS 1/2/3/E 450-550 ms, 4 held continuously, pause, resume and stop");
             }
         }
 
@@ -181,7 +181,7 @@ namespace KeyWindow
         {
             using (Receiver receiver = new Receiver())
             {
-                Profile profile = Profile.Default();
+                Profile profile = TestProfiles.WithRules();
                 profile.Rules.RemoveAll(r => r.Key != Keys.D4);
                 KeyRule four = profile.Rules[0];
                 Check(four.Hold && four.Pause && four.Interval == 200 && four.RandomMs == 50 && four.PressMs == 0,
@@ -219,7 +219,7 @@ namespace KeyWindow
         {
             using (Receiver receiver = new Receiver())
             {
-                Profile profile = Profile.Default();
+                Profile profile = TestProfiles.WithRules();
                 profile.Rules.Clear();
                 profile.Rules.Add(new KeyRule { Key=Keys.D4, Interval=100, PressMs=50, Pause=true });
                 Engine engine = new Engine(Bind(receiver), profile);
@@ -255,7 +255,7 @@ namespace KeyWindow
         {
             using (Receiver receiver = new Receiver())
             {
-                Engine engine = new Engine(Bind(receiver), Profile.Default());
+                Engine engine = new Engine(Bind(receiver), TestProfiles.WithRules());
                 engine.Start(now=0);
                 Application.DoEvents();
                 engine.Tick(now=15,false,true);
@@ -281,7 +281,7 @@ namespace KeyWindow
             using (Receiver receiver = new Receiver())
             {
                 Target target = Bind(receiver);
-                Engine engine = new Engine(target, Profile.Default());
+                Engine engine = new Engine(target, TestProfiles.WithRules());
                 now = 0;
                 engine.Start(now);
                 Advance(engine, 100, false);

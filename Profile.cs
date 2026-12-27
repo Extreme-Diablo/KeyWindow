@@ -58,21 +58,6 @@ namespace KeyWindow
             return p;
         }
 
-        internal static Profile Default()
-        {
-            Profile p = Empty();
-            p.Name = "운석낙하";
-            p.Stops.Add(Keys.T);
-            p.Pauses.AddRange(new[] { Keys.X, Keys.W });
-            foreach (Keys key in new[] { Keys.D1, Keys.D2, Keys.D3, Keys.D4, Keys.E })
-            {
-                bool hold = key==Keys.D4;
-                p.Rules.Add(new KeyRule { Slot=p.Rules.Count+1, Key=key, Pause=true,
-                    Hold=hold, Interval=hold ? 200 : 500, RandomMs=50 });
-            }
-            return p;
-        }
-
         // Use the Win32 spelling when it is different from a WinForms key name.
         static readonly Dictionary<Keys,string> VkNames = new Dictionary<Keys,string> {
             {Keys.ShiftKey,"SHIFT"}, {Keys.ControlKey,"CONTROL"}, {Keys.Menu,"MENU"},
@@ -246,7 +231,7 @@ namespace KeyWindow
         {
             if (string.IsNullOrWhiteSpace(Window) || Window.Length>512 || Window.Any(char.IsControl))
                 throw new InvalidDataException("대상 창 이름을 확인하세요.");
-            Range(MinPress,1,10000,"최소 누름 시간");
+            Range(MinPress,0,10000,"최소 누름 시간");
             Range(MaxPress,MinPress,10000,"최대 누름 시간");
             Range(ExtraStarts.Count,0,4,"추가 시작 키 개수");
             Range(Stops.Count,1,12,"종료 키 개수");
@@ -340,7 +325,7 @@ namespace KeyWindow
 
         static void CheckLegacyOptions(Dictionary<string,string> data, List<string> omitted)
         {
-            bool boost=false, area=false, logout=false;
+            bool boost=false, area=false, logOutput=false;
             foreach (var entry in data)
             {
                 string key = entry.Key.ToUpperInvariant();
@@ -350,13 +335,13 @@ namespace KeyWindow
                         key.StartsWith("TIMESKILLRANDOMBOOST")) && entry.Value!="0"))
                 { boost=true; continue; }
                 if (key.StartsWith("CLICKPASS")) { area=true; continue; }
-                if (key=="ENABLELOGOUT" && entry.Value!="0") { logout=true; continue; }
+                if (key=="ENABLELOGOUT" && entry.Value!="0") { logOutput=true; continue; }
                 if (key.StartsWith("KEY") && !Regex.IsMatch(key, @"^KEY(START|SKILL[1-9]|STOP(0[1-9]|1[0-2])|PAUSE[1-5])$"))
                     throw new InvalidDataException("지원하지 않는 키 설정입니다. " + entry.Key);
             }
             if (boost) omitted.Add("단일 키 제외");
             if (area) omitted.Add("마우스 영역 제외");
-            if (logout) omitted.Add("자동 로그아웃 제외");
+            if (logOutput) omitted.Add("INPUT 로그 출력 설정 제외");
         }
 
         static Keys Fallback(Profile p, Keys preferred)
@@ -384,7 +369,7 @@ namespace KeyWindow
                 if (File.Exists(system))
                 {
                     var sys=Section(system,"SYSTEM");
-                    p.MinPress=Number(sys,"KeyUpDelayMin",1,10000,p.MinPress);
+                    p.MinPress=Number(sys,"KeyUpDelayMin",0,10000,p.MinPress);
                     p.MaxPress=Number(sys,"KeyUpDelayMax",p.MinPress,10000,Math.Max(p.MaxPress,p.MinPress));
                 }
             }
@@ -396,7 +381,7 @@ namespace KeyWindow
                 foreach (var entry in ext)
                     if (!Regex.IsMatch(entry.Key.ToUpperInvariant(),@"^(FORMATVERSION|MINPRESS|MAXPRESS|BACKGROUNDTRIGGERS|EXTRASTART[2-5]|TRIGGER[1-4]|SEQUENCETYPE[1-4]|STEPS[1-4]|PRESSMS[1-9])$"))
                         throw new InvalidDataException("알 수 없는 KeyWindow 설정입니다. "+entry.Key);
-                p.MinPress=Number(ext,"MinPress",1,10000,p.MinPress);
+                p.MinPress=Number(ext,"MinPress",0,10000,p.MinPress);
                 p.MaxPress=Number(ext,"MaxPress",p.MinPress,10000,Math.Max(p.MaxPress,p.MinPress));
                 for (int i=2;i<=5;i++)
                 {

@@ -17,8 +17,9 @@ class Test
 
     static void Original(string original, string path)
     {
-        Profile p=Profile.Read(original), q=Profile.Default();
-        Check(p.Name==q.Name && p.Window==q.Window && p.MinPress==q.MinPress && p.MaxPress==q.MaxPress,"legacy values");
+        Profile p=Profile.Read(original), q=TestProfiles.WithRules();
+        Check(p.Name==Path.GetFileNameWithoutExtension(original) && p.Window==q.Window &&
+            p.MinPress==q.MinPress && p.MaxPress==q.MaxPress,"legacy values");
         Check(p.Start==q.Start && p.Stops.SequenceEqual(q.Stops) && p.Pauses.SequenceEqual(q.Pauses)
             && p.Rules.Count==q.Rules.Count && p.RandomEnabled && p.IsLegacy,"legacy controls");
         for (int i=0;i<p.Rules.Count;i++)
@@ -75,6 +76,54 @@ class Test
         Check(File.ReadAllText(path)==imported,"legacy source unchanged");
         File.Delete(path);
         Console.WriteLine("PASS legacy disabled rows, unsupported option import, VK names and invalid inputs");
+    }
+    static void InputCompatibility(string folder)
+    {
+        // Keep the simulated INPUT.ini away from both personal and other test profiles.
+        string dir=Path.Combine(folder,Guid.NewGuid().ToString("N"));
+        string system=Path.Combine(dir,"INPUT.ini"),source=Path.Combine(dir,"legacy.ini"),saved=Path.Combine(dir,"saved.ini");
+        const string setting="[SETTING]\r\nWindow=Example\r\nKeyStart=VK_F1\r\nKeyStop01=VK_F2\r\n";
+        Directory.CreateDirectory(dir);
+        try
+        {
+            File.WriteAllText(source,setting,Encoding.Unicode);
+            foreach (int max in new[]{90,0})
+            {
+                File.WriteAllText(system,"[SYSTEM]\r\nKeyUpDelayMin=0\r\nKeyUpDelayMax="+max+"\r\nEnableLogOut=1\r\n",Encoding.Unicode);
+                var before=File.ReadAllBytes(system);
+                var p=Profile.Read(source);
+                Check(p.IsLegacy && p.ImportWarning==null && p.MinPress==0 && p.MaxPress==max,"INPUT zero delay");
+                p.Save(saved);
+                Reject(()=>p.Save(system),"overwrite INPUT.ini");
+                Check(before.SequenceEqual(File.ReadAllBytes(system)),"preserved INPUT system settings");
+                var q=Profile.Read(saved);
+                Check(!q.IsLegacy && q.MinPress==0 && q.MaxPress==max && q.ImportWarning==null,"native zero delay");
+            }
+            Console.WriteLine("PASS INPUT zero-to-90 and zero-to-zero press times round-trip without changing INPUT.ini");
+            foreach (string range in new[]{"-1,90","2,1","0,10001","10001,10001"})
+            {
+                var pair=range.Split(',');
+                File.WriteAllText(system,"[SYSTEM]\r\nKeyUpDelayMin="+pair[0]+"\r\nKeyUpDelayMax="+pair[1],Encoding.Unicode);
+                Reject(()=>Profile.Read(source),"invalid INPUT delay "+range);
+                File.WriteAllText(saved,setting+"[KeyWindow]\r\nFormatVersion=1\r\nMinPress="+pair[0]+"\r\nMaxPress="+pair[1],Encoding.Unicode);
+                Reject(()=>Profile.Read(saved),"invalid native delay "+range);
+            }
+            File.Delete(system);
+            File.WriteAllText(source,setting+"EnableLogOut=1\r\n",Encoding.Unicode);
+            var original=File.ReadAllBytes(source);
+            var log=Profile.Read(source);
+            Check(log.ImportWarning!=null && log.ImportWarning.Contains("INPUT 로그 출력 설정 제외"),"log output warning");
+            Reject(()=>log.Save(source),"overwrite profile with external log output");
+            Check(original.SequenceEqual(File.ReadAllBytes(source)),"preserved INPUT log output option");
+            Console.WriteLine("PASS invalid press ranges rejected and INPUT log output warning protects the original");
+        }
+        finally
+        {
+            File.Delete(saved);
+            File.Delete(source);
+            File.Delete(system);
+            Directory.Delete(dir);
+        }
     }
     static void RoundTrip(string path)
     {
@@ -176,7 +225,7 @@ class Test
     }
     static void Integrity(string path)
     {
-        Profile p=Profile.Default();
+        Profile p=TestProfiles.WithRules();
         var seq=new KeySequence { Trigger=Keys.F9 };
         p.Sequences.Add(seq);
         Reject(p.Validate,"zero steps");
@@ -224,6 +273,7 @@ class Test
         {
             if (args.Length>0) Original(args[0],path);
             Fixtures(path);
+            InputCompatibility(folder);
             RoundTrip(path);
             MultipleStarts(path);
             Integrity(path);

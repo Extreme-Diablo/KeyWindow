@@ -52,7 +52,7 @@ namespace KeyWindow
             using(var form=new MainForm())
             {
                 Field<Timer>(form,"timer").Stop();
-                var profile=Profile.Default();
+                var profile=TestProfiles.WithRules();
                 profile.RandomEnabled=false;
                 foreach(var rule in profile.Rules)rule.PressMs=50;
                 form.Display(profile,null);
@@ -141,6 +141,7 @@ namespace KeyWindow
             using(var form=new MainForm())
             {
                 Field<Timer>(form,"timer").Stop();
+                form.Display(TestProfiles.WithRules(),null);
                 var target=Bind(form,receiver);
                 Sample(form,0,true);
                 Sample(form,20,true,Keys.F1);
@@ -168,6 +169,7 @@ namespace KeyWindow
             using(var form=new MainForm())
             {
                 Field<Timer>(form,"timer").Stop();
+                form.Display(TestProfiles.WithRules(),null);
                 // A private receiver with normal title validation but no game window positioning.
                 var demo=Bind(form,receiver);
                 string title=receiver.Text;
@@ -209,7 +211,7 @@ namespace KeyWindow
             using(var form=new MainForm(state))
             {
                 Field<Timer>(form,"timer").Stop();
-                var profile=Profile.Default();
+                var profile=TestProfiles.WithRules();
                 profile.Sequences.Add(new KeySequence{Slot=1,Trigger=Keys.F5,
                     Steps={new SequenceStep{Key=Keys.A,WaitMs=100}}});
                 form.Display(profile,null);

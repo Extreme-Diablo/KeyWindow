@@ -58,7 +58,7 @@ namespace KeyWindow
 
         static Profile Settings()
         {
-            Profile p=Profile.Default();
+            Profile p=TestProfiles.WithRules();
             p.MinPress=p.MaxPress=20;
             p.RandomEnabled=false;
             p.Rules.Clear();
@@ -72,6 +72,46 @@ namespace KeyWindow
             s.Steps.Add(new SequenceStep { Key=first, WaitMs=wait });
             s.Steps.Add(new SequenceStep { Key=second, WaitMs=lastWait });
             return s;
+        }
+        sealed class BoundaryRandom : Random
+        {
+            internal int Draws;
+            public override int Next(int minValue,int maxValue)
+            {
+                if(minValue==0 && maxValue==1)return 0; // Fixed zero-duration press.
+                return Draws++%2==0 ? minValue : maxValue-1;
+            }
+        }
+        static void RepeatTiming(bool enabled,int interval,int spread,int shortest,int longest)
+        {
+            using(var r=new Receiver()){
+                var p=Settings();
+                p.Rules.Clear();
+                p.RandomEnabled=enabled;
+                p.MinPress=p.MaxPress=0;
+                p.Rules.Add(new KeyRule{Key=Keys.E,Interval=interval,RandomMs=spread,Delay=25});
+                var random=new BoundaryRandom();
+                var e=new Engine(Target.ForTest(r.Handle),p,timerRandom:random);
+                e.Start(0);
+                e.Tick(24,false);
+                r.Expect("");
+                long now=25;
+                foreach(int gap in new[]{shortest,longest}){
+                    e.Tick(now,false);
+                    e.Tick(now,false); // Release before checking the next deadline.
+                    r.Expect("E+ E-");
+                    now+=gap;
+                    e.Tick(now-1,false);
+                    r.Expect("");
+                }
+                e.Tick(now,false);
+                e.Stop();
+                r.Expect("E+ E-");
+                r.AllUp();
+                Check(random.Draws==(enabled && spread>0 ? 3 : 0),"Unexpected interval draws");
+            }
+            Console.WriteLine("PASS repeat "+interval+" +/- "+spread+" enabled="+enabled+
+                " schedules "+shortest+".."+longest+" ms after the initial delay");
         }
         static void Standalone()
         {
@@ -331,6 +371,11 @@ namespace KeyWindow
             {
                 using (var control=new Receiver())
                 {
+                    RepeatTiming(true,500,50,450,550);
+                    RepeatTiming(true,100,1000,1,1100);
+                    RepeatTiming(true,86400000,86400000,1,172800000);
+                    RepeatTiming(true,500,0,500,500);
+                    RepeatTiming(false,500,50,500,500);
                     Standalone();
                     RestartAndDisabled();
                     Parallel();

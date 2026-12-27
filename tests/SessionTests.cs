@@ -31,14 +31,88 @@ namespace KeyWindow
         {
             return Math.Abs(a.X-b.X)<=1 && Math.Abs(a.Y-b.Y)<=1;
         }
-        static bool DefaultLoaded(MainForm f)
+        static ContextMenuStrip RecentMenu(MainForm form)
         {
-            return f.Text==Profile.Default().Name && f.ReadEditor().Start==Keys.F1 &&
+            typeof(MainForm).GetMethod("BuildRecentMenu",Private).Invoke(form,null);
+            return Field<ContextMenuStrip>(form,"recentMenu");
+        }
+        static string[] RecentPaths(MainForm form)
+        {
+            return RecentMenu(form).Items.Cast<ToolStripItem>().Where(i=>i.Tag is string)
+                .Select(i=>(string)i.Tag).ToArray();
+        }
+        static void TestRecentFiles(string dir)
+        {
+            string state=Path.Combine(dir,"recent.state");
+            string sub=Path.Combine(dir,"history");
+            Directory.CreateDirectory(sub);
+            var files=Enumerable.Range(0,10).Select(i=>Path.Combine(sub,"설정 & "+i+".ini")).ToArray();
+            string twin=Path.Combine(dir,Path.GetFileName(files[9]));
+            try{
+                using(var form=Launch(state)){
+                    Check(RecentPaths(form).Length==0,"Empty recent menu contains no files");
+                    foreach(var file in files)form.WriteFile(file);
+                    Check(RecentPaths(form).SequenceEqual(files.Reverse().Take(8)),
+                        "Only the eight most recently saved INIs are listed, newest first");
+                    form.WriteFile(twin);
+                    var menu=RecentMenu(form);
+                    Check(menu.Items[0].Text!=menu.Items[1].Text && menu.Items[0].ToolTipText==twin &&
+                        menu.Items[1].ToolTipText==files[9],"Same-name recent profiles show their folders and full paths");
+                    menu.Items[3].PerformClick();
+                    Check(Field<string>(form,"path")==files[7] && RecentPaths(form).Take(3).SequenceEqual(new[]{files[7],twin,files[9]}),
+                        "A recent-menu click opens the selected file and promotes it once");
+                    form.WriteFile(files[7].ToUpperInvariant());
+                    Check(RecentPaths(form).Length==8 && RecentPaths(form)[1]==twin,
+                        "Case-only changes do not duplicate history");
+                    form.WriteFile(files[7]);
+                    form.Close();
+                }
+                var saved=WindowSession.Read(state);
+                Check(saved.LastIni==files[7] && saved.RecentFiles.Count==8 && saved.RecentFiles[1]==twin &&
+                    File.ReadAllLines(state).Contains(@"Recent=history\설정 & 7.ini"),"Recent paths are portable and distinct from the last INI");
+                using(var form=Launch(state)){
+                    Check(RecentPaths(form).SequenceEqual(saved.RecentFiles),"Recent order survives a normal restart");
+                    string active=Field<string>(form,"path");
+                    File.Delete(twin);
+                    RecentMenu(form).Items[1].PerformClick();
+                    Check(RecentPaths(form).Length==7 && !RecentPaths(form).Contains(twin) && Field<string>(form,"path")==active,
+                        "A missing recent file leaves the editor intact and drops only that entry");
+                    File.WriteAllText(files[9],"invalid");
+                    RecentMenu(form).Items[1].PerformClick();
+                    Check(Field<string>(form,"path")==active && RecentPaths(form)[0]==active,
+                        "A damaged INI cannot replace the open file or jump to the top");
+                    var menu=RecentMenu(form);
+                    menu.Items[menu.Items.Count-1].PerformClick();
+                    Check(RecentPaths(form).Length==0 && File.Exists(files[7]) && File.Exists(files[9]),
+                        "Clearing recent history does not delete INIs");
+                    form.Close();
+                }
+                using(var form=Launch(state)){
+                    Check(Field<string>(form,"path")==files[7] && RecentPaths(form).Length==0,
+                        "Cleared history stays empty while the last profile still reopens");
+                    form.Close();
+                }
+            }
+            finally{
+                foreach(string file in files)File.Delete(file);
+                File.Delete(twin);
+                File.Delete(state);
+                Directory.Delete(sub,false);
+            }
+        }
+        static bool EmptyFileLoaded(MainForm f)
+        {
+            var p=f.ReadEditor();
+            return f.Text=="새 파일" && Field<string>(f,"path")==null && !Field<bool>(f,"dirty") &&
+                p.Start==Keys.F1 && p.ExtraStarts.Count==0 && p.Stops.SequenceEqual(new[]{Keys.F2}) &&
+                p.Pauses.Count==0 && p.Rules.Count==0 && p.DisabledRules.Count==0 && p.Sequences.Count==0 &&
                 Field<Target>(f,"target")==null && !Field<Button>(f,"run").Enabled;
         }
-        static void Test(string state,string first,string second)
+        static void Test(string state,string first,string second,string example)
         {
-            var profile=Profile.Default();
+            using(var form=Launch(null))
+                Check(EmptyFileLoaded(form),"A form without a state path always starts with a new file");
+            var profile=TestProfiles.WithRules();
             profile.Start=Keys.F8;
             profile.Save(first);
             byte[] original=File.ReadAllBytes(first);
@@ -46,9 +120,11 @@ namespace KeyWindow
             using(var receiver=new ReceiverForm())
             using(var form=Launch(state))
             {
-                Check(DefaultLoaded(form),"First launch uses the default profile without a target");
+                Check(EmptyFileLoaded(form) && !File.Exists(example),
+                    "An installation without the example starts empty even when another INI exists");
                 Field<CheckBox>(form,"autoPark").Checked=true;
                 Field<Choice>(form,"parkMode").SelectedIndex=1;
+                Field<Choice>(form,"style").SelectedIndex=(int)AppStyle.Light;
                 var area=Screen.PrimaryScreen.WorkingArea;
                 expected=new Point(area.X+Math.Min(32,Math.Max(0,area.Width-form.Width)),
                                    area.Y+Math.Min(48,Math.Max(0,area.Height-form.Height)));
@@ -62,17 +138,24 @@ namespace KeyWindow
                 Check(File.Exists(state),"Closing writes the session file");
                 Check(File.ReadAllLines(state)[3]==Path.GetFileName(first),"Same-folder profile uses only the file name");
             }
+            // Leave a valid example available throughout restoration, including
+            // the missing and invalid last-file cases. Do not substitute its keys.
+            Directory.CreateDirectory(Path.GetDirectoryName(example));
+            File.Copy(first,example);
             using(var form=Launch(state))
             {
                 Check(Near(form.Location,expected),"Restore the closed window location");
                 Check(Field<CheckBox>(form,"autoPark").Checked && Field<Choice>(form,"parkMode").SelectedIndex==1,
                     "Restore the automatic minimization checkbox and selected method together");
+                Check(Field<Choice>(form,"style").SelectedIndex==(int)AppStyle.Light && !Surface.Dark,
+                    "Restoring the last INI also restores the separately selected light style");
                 Check(form.Text==Path.GetFileNameWithoutExtension(first) && form.ReadEditor().Start==Keys.F8,
                     "Restore Unicode INI path with dots, spaces and equals sign");
                 Check(Field<Target>(form,"target")==null && Field<Engine>(form,"engine")==null &&
                     !Field<Button>(form,"run").Enabled,"Never restore a target or start a run");
                 var before=File.ReadAllBytes(state);
                 form.WriteFile(second);
+                Field<Choice>(form,"style").SelectedIndex=(int)AppStyle.Dark;
                 FormClosingEventHandler cancel=delegate(object sender,FormClosingEventArgs e){e.Cancel=true;};
                 form.FormClosing+=cancel;
                 form.Close();
@@ -81,6 +164,7 @@ namespace KeyWindow
                     "Cancelled close does not commit session state");
                 form.Close();
             }
+            Check(WindowSession.Read(state).Style==AppStyle.Dark,"Save a new style after a cancelled close is retried");
             Check(original.SequenceEqual(File.ReadAllBytes(first)),"Remembering the INI does not modify the source");
             var edited=Profile.Read(second);
             edited.Start=Keys.F10;
@@ -103,22 +187,24 @@ namespace KeyWindow
             File.Delete(second);
             using(var form=Launch(state))
             {
-                Check(DefaultLoaded(form) && !File.Exists(second),"Missing INI falls back without recreating it");
+                Check(EmptyFileLoaded(form) && !File.Exists(second),
+                    "A missing last INI stays missing and does not activate the example");
                 form.Display(Profile.Read(first),first);
                 form.Close();
             }
             File.WriteAllText(first,"[SETTING]\r\nKeyStart=bad-key");
             using(var form=Launch(state))
             {
-                Check(DefaultLoaded(form),"Invalid INI falls back to safe defaults");
+                Check(EmptyFileLoaded(form),"An invalid last INI starts empty even when the example is available");
                 form.Close();
             }
             File.WriteAllText(state,"invalid session data");
             using(var form=Launch(state))
             {
-                Check(DefaultLoaded(form),"Corrupt session data does not prevent startup");
+                Check(EmptyFileLoaded(form),"Corrupt session data opens a new file without applying the example");
                 form.Close();
             }
+            Check(original.SequenceEqual(File.ReadAllBytes(example)),"Restoring other profiles preserves the example");
         }
         static void RemoveLogs(string dir)
         {
@@ -135,13 +221,14 @@ namespace KeyWindow
             Directory.CreateDirectory(Path.GetDirectoryName(ini));
             try
             {
-                var profile=Profile.Default();
+                var profile=TestProfiles.WithRules();
                 profile.Start=Keys.F9;
                 profile.Save(ini);
                 var original=File.ReadAllBytes(ini);
                 File.WriteAllLines(state,new[]{"KeyWindow/1","-125","34",ini});
                 var session=WindowSession.Read(state);
                 Check(session.LastIni==ini,"Read legacy absolute INI path");
+                Check(session.Style==AppStyle.System,"Legacy sessions follow the Windows app style");
                 Check(!session.AutoPark && !session.NativeMinimize,"Four-line state defaults to off-screen mode with automation off");
                 session.Save(state);
                 Check(File.ReadAllLines(state).SequenceEqual(new[]{"KeyWindow/1","-125","34",relative}) &&
@@ -192,26 +279,31 @@ namespace KeyWindow
                 Directory.Delete(Path.GetDirectoryName(state),false);
             }
         }
-        static void MinimizeModes(string state)
+        static void SessionOptions(string state)
         {
             var baseline=new[]{"KeyWindow/1","-123","50",""};
             foreach(bool automatic in new[]{false,true})
             foreach(bool native in new[]{false,true})
+            foreach(var style in new[]{AppStyle.System,AppStyle.Light,AppStyle.Dark})
             {
-                var session=new WindowSession{ Position=new Point(-123,50), AutoPark=automatic, NativeMinimize=native };
+                var session=new WindowSession{ Position=new Point(-123,50), AutoPark=automatic, NativeMinimize=native, Style=style };
                 session.Save(state);
                 var expected=baseline.ToList();
                 if(automatic)expected.Add("AutoPark=1");
                 if(native)expected.Add("NativeMinimize=1");
+                if(style!=AppStyle.System)expected.Add("Style="+style);
                 var saved=WindowSession.Read(state);
-                Check(File.ReadAllLines(state).SequenceEqual(expected) && saved.Position==session.Position &&
+                Check(File.ReadAllLines(state).SequenceEqual(expected) && saved.Style==style && saved.Position==session.Position &&
                     saved.LastIni==null && saved.AutoPark==automatic && saved.NativeMinimize==native,
-                    "Blank profile preserves independent options AutoPark="+automatic+" NativeMinimize="+native);
+                    "Blank profile preserves independent options AutoPark="+automatic+" NativeMinimize="+native+" Style="+style);
             }
-            File.WriteAllLines(state,baseline.Concat(new[]{"NativeMinimize=1","AutoPark=1"}));
+            File.WriteAllLines(state,baseline.Concat(new[]{"Style=System","NativeMinimize=1","AutoPark=1"}));
             var reversed=WindowSession.Read(state);
-            Check(reversed.AutoPark && reversed.NativeMinimize,"Recognize both options in either order");
+            Check(reversed.AutoPark && reversed.NativeMinimize && reversed.Style==AppStyle.System,
+                "Recognize an explicit system style and both flags in reverse order");
             foreach(var extra in new[]{
+                new[]{"Style=System","Style=Light"},new[]{"Style=Dark","Style=Dark"},new[]{"Style="},
+                new[]{"Style=1"},new[]{"Style=Unknown"},new[]{"AutoPark=1","NativeMinimize=1","Style=Dark","Style=System"},
                 new[]{"AutoPark=1","AutoPark=1"},new[]{"NativeMinimize=1","NativeMinimize=1"},
                 new[]{"AutoPark=1","NativeMinimize=1","AutoPark=1"},new[]{"NativeMinimize=0"},
                 new[]{"AutoPark=2"},new[]{"AutoPark=1","Unknown=1"},new[]{""}})
@@ -231,12 +323,14 @@ namespace KeyWindow
             string state=Path.Combine(dir,"KeyWindow.state");
             string first=Path.Combine(dir,"한글 프로필.버전=1.ini");
             string second=Path.Combine(dir,"다른 이름.버전=2.ini");
+            string example=Path.Combine(dir,"ini","연속키 예제.ini");
             Directory.CreateDirectory(dir);
-            try { Test(state,first,second);PortablePaths(dir);MinimizeModes(state);return 0; }
+            try { TestRecentFiles(dir);Test(state,first,second,example);PortablePaths(dir);SessionOptions(state);return 0; }
             catch(Exception ex){Console.Error.WriteLine("FAIL "+ex);return 1;}
             finally
             {
-                foreach(string file in new[]{first,second,state})if(File.Exists(file))File.Delete(file);
+                foreach(string file in new[]{first,second,state,example})if(File.Exists(file))File.Delete(file);
+                if(Directory.Exists(Path.GetDirectoryName(example)))Directory.Delete(Path.GetDirectoryName(example),false);
                 RemoveLogs(dir);
                 Directory.Delete(dir,false);
             }

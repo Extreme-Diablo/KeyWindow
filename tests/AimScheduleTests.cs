@@ -77,7 +77,7 @@ namespace KeyWindow
         {
             using(var r=new ReceiverForm()){
                 var held=(Label)typeof(ReceiverForm).GetField("held",BindingFlags.NonPublic|BindingFlags.Instance).GetValue(r);
-                var p=Profile.Default();
+                var p=TestProfiles.WithRules();
                 p.RandomEnabled=false;
                 p.MinPress=p.MaxPress=20;
                 var sequence=new KeySequence{Slot=1,Trigger=Keys.F5,Steps={
@@ -120,6 +120,94 @@ namespace KeyWindow
             }
         }
 
+        static void DirectPlay()
+        {
+            using(var r=new ReceiverForm()){
+                var held=(Label)typeof(ReceiverForm).GetField("held",BindingFlags.NonPublic|BindingFlags.Instance).GetValue(r);
+                var p=TestProfiles.WithRules();
+                p.RandomEnabled=false;
+                p.MinPress=p.MaxPress=20;
+                p.Rules.Find(rule=>rule.Key==Keys.D1).Pause=false;
+                p.Rules.Find(rule=>rule.Key==Keys.D2).Delay=35;
+                p.Rules.Find(rule=>rule.Key==Keys.D4).Pause=false;
+                var seq=new KeySequence{Slot=1,Trigger=Keys.F5,Steps={
+                    new SequenceStep{Key=Keys.A,WaitMs=100},new SequenceStep{Key=Keys.B,WaitMs=100}}};
+                var target=Target.ForTest(r.Handle);
+                bool focused=true;
+                var engine=new Engine(target,p,null,()=>focused);
+                engine.Start(0);
+                engine.StartSequence(seq,0);
+                engine.Tick(0,false);
+                Application.DoEvents();
+                Check(engine.ForegroundOnly && !engine.FocusPaused && engine.FourHeld &&
+                    held.Text.Contains("1") && held.Text.Contains("A"),"Direct play did not start its inputs");
+
+                // Lose focus while a repeat, an unchecked hold and a sequence key are down.
+                focused=false;
+                int before=engine.Count;
+                for(int t=10;t<=990;t+=10)engine.Tick(t,false);
+                Application.DoEvents();
+                var next=engine.Progress(seq,990).Value;
+                Check(engine.Running && engine.FocusPaused && engine.Count==before && !engine.FourHeld &&
+                    held.Text=="—" && next.Paused && !next.Down && next.Index==1 && next.RemainingMs==100,
+                    "Focus loss left a key down, emitted input or advanced the sequence wait");
+                Console.WriteLine("PASS direct play suspends every row and releases sequence and held keys on focus loss");
+
+                focused=true;
+                engine.Tick(1000,false);
+                engine.Tick(1034,false);
+                Check(!engine.FocusPaused && engine.FourHeld && engine.FourCount==2 &&
+                    engine.PressCount(Keys.D1)==2 && engine.PressCount(Keys.D2)==0,
+                    "Resume duplicated a held key, replayed overdue repeats or skipped a delay");
+                engine.Tick(1035,false);
+                engine.Tick(1099,false);
+                Check(engine.PressCount(Keys.D2)==1 && engine.PressCount(Keys.B)==0,"Resume deadline off by one");
+                engine.Tick(1100,false);
+                Check(engine.PressCount(Keys.B)==1 && engine.PressCount(Keys.A)==1,"Sequence restarted on focus return");
+                engine.Tick(1120,false); // B up; 100 ms to the next A.
+                focused=false;
+                engine.Tick(1160,false);
+                engine.Tick(1900,false);
+                Check(engine.Progress(seq,1900).Value.RemainingMs==60,"An interrupted wait was discarded");
+                focused=true;
+                engine.Tick(2000,false);
+                engine.Tick(2059,false);
+                Check(engine.PressCount(Keys.A)==1,"Sequence resumed before the remaining wait elapsed");
+                engine.Tick(2060,false);
+                Check(engine.PressCount(Keys.A)==2 && engine.FourCount==3,"Sequence failed to loop after a second switch");
+                Console.WriteLine("PASS direct play resumes each hold once, honors row delays and preserves the remaining sequence wait");
+
+                focused=false;
+                engine.Tick(2070,false);
+                before=engine.Count;
+                engine.Stop();
+                focused=true;
+                engine.Tick(3000,false);
+                Application.DoEvents();
+                Check(!engine.Running && !engine.FocusPaused && engine.Count==before && engine.SequenceCount==0 &&
+                    held.Text=="—" && !target.Foreground,"Stopped direct play resumed or retained input");
+                Console.WriteLine("PASS stopping during a focus pause prevents automatic resume");
+
+                focused=false;
+                engine.Start(4000);
+                engine.Tick(5000,false);
+                Check(engine.Running && engine.FocusPaused && engine.Count==0,"Unfocused start posted a key");
+                focused=true;
+                engine.Tick(5100,false);
+                engine.Tick(5150,false);
+                engine.Tick(5160,true);
+                engine.Tick(5600,true);
+                Check(!engine.FocusPaused && engine.FourHeld && engine.PressCount(Keys.D1)==2 &&
+                    engine.PressCount(Keys.D2)==1,"Manual pause must apply only to checked rows");
+                focused=false;
+                engine.Tick(5610,true);
+                Application.DoEvents();
+                Check(engine.FocusPaused && !engine.FourHeld && held.Text=="—","Focus loss during manual pause missed unchecked rows");
+                engine.Stop();
+                Console.WriteLine("PASS unfocused start stays silent and manual pause retains selective behavior");
+            }
+        }
+
         [STAThread] public static int Main()
         {
             try{
@@ -128,6 +216,7 @@ namespace KeyWindow
                 Transitions();
                 DeliveryFailures();
                 BackgroundInput();
+                DirectPlay();
                 return 0;
             }catch(Exception e){Console.Error.WriteLine(e);return 1;}
         }

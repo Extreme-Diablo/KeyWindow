@@ -100,7 +100,7 @@ namespace KeyWindow
                     var ctor=typeof(Target).GetConstructor(BindingFlags.Instance|BindingFlags.NonPublic,
                         null,new[]{typeof(IntPtr),typeof(uint),typeof(bool),typeof(string)},null);
                     Target t=(Target)ctor.Invoke(new object[]{h,(uint)child.Id,false,Caption});
-                    var e=new Engine(t,Profile.Default());
+                    var e=new Engine(t,TestProfiles.WithRules());
                     int error;
                     var elapsed=Stopwatch.StartNew();
                     bool sent=AimSession.TrySendPoint(h,new Point(153,89),out error);

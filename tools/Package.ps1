@@ -3,16 +3,19 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $root = Split-Path -Parent $PSScriptRoot
-$files = @(
-    'README.md'
-    'ini/연속키 예제.ini'
-    'assets/Editor.png'
-    'assets/KeyWindow.ico'
-    'assets/KeyWindow.png'
-    'assets/Test.png'
-)
+$files = @('README.md', 'CHANGELOG.md', 'ini/연속키 예제.ini')
 git -C $root ls-files --error-unmatch -- @files | Out-Null
 if ($LASTEXITCODE -ne 0) { throw '배포 파일이 Git에 등록되어 있지 않습니다.' }
+
+# 개인 설정과 미등록 파일은 제외하고, 하위 폴더를 포함해 추적 중인 이미지만 추가한다.
+# Windows PowerShell에서도 Git이 출력한 한글 경로를 UTF-8로 읽는다.
+$encoding = [Console]::OutputEncoding
+try {
+    [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+    $assets = @(git -C $root -c core.quotepath=false ls-files -- assets/)
+    if ($LASTEXITCODE -ne 0) { throw 'Git에서 배포 이미지 목록을 읽지 못했습니다.' }
+} finally { [Console]::OutputEncoding = $encoding }
+$files += @($assets | Where-Object { $_ -match '\.(png|ico|jpe?g|gif|webp)$' })
 
 $exe = Get-Item -LiteralPath (Join-Path $root 'KeyWindow.exe')
 $version = $exe.VersionInfo.ProductVersion

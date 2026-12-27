@@ -218,7 +218,10 @@ namespace KeyWindow
         readonly List<SequenceRun> sequences = new List<SequenceRun>();
         readonly Target target;
         readonly Profile profile;
-        readonly Random timerRandom = new Random();
+        readonly Func<bool> hasGameFocus;
+        internal bool ForegroundOnly { get { return hasGameFocus!=null; } }
+        internal bool FocusPaused { get; private set; }
+        readonly Random timerRandom;
         readonly DeliveryRetry activationRetry=new DeliveryRetry();
         internal readonly Action<string> ReportRetry;
         bool backgroundNotified;
@@ -236,10 +239,12 @@ namespace KeyWindow
         readonly Dictionary<Keys,int> presses = new Dictionary<Keys,int>();
         public int PressCount(Keys key) { int n; return presses.TryGetValue(key,out n) ? n : 0; }
 
-        public Engine(Target t,Profile p,Action<string> reportRetry=null)
+        public Engine(Target t,Profile p,Action<string> reportRetry=null,Func<bool> hasGameFocus=null,Random timerRandom=null)
         {
             target=t;
             profile=p;
+            this.timerRandom=timerRandom ?? new Random();
+            this.hasGameFocus=hasGameFocus;
             ReportRetry=reportRetry ?? delegate(string message){};
         }
 
@@ -407,13 +412,14 @@ namespace KeyWindow
             // SW_SHOWNOACTIVATE can leave the foreground unchanged while the
             // game has cleared its activation and held keys. Keep lastForeground
             // so the next synchronization also releases any stale holds.
-            if(Running && target.IsGame){
+            if(Running && target.IsGame && !ForegroundOnly){
                 RestorePending=true;
                 activationRetry.Reset();
             }
         }
         internal bool SyncGameWindow(long nowMs, bool waitForAim=false)
         {
+            if(ForegroundOnly)return hasGameFocus();
             if (!target.IsGame) return true;
             if (target.Hidden) throw new InvalidOperationException("게임 창이 숨겨져 중지했습니다.");
             if (Probing && !profile.Rules.Exists(r=>r.Key==slots[0].Rule.Key)) return true;
@@ -453,7 +459,7 @@ namespace KeyWindow
             return true;
         }
 
-        public void Tick(long nowMs, bool paused, bool waitForAim=false)
+        public void Tick(long nowMs, bool paused, bool waitForAim=false, bool suspendAll=false)
         {
             if (!Running) return;
             try
@@ -461,9 +467,19 @@ namespace KeyWindow
                 if (!target.Valid) throw new InvalidOperationException(target.StillOwned ?
                     "대상 창 제목을 확인하지 못했습니다." : "대상 창이 닫혔거나 소유자가 변경되었습니다.");
                 if (target.Hung) throw new InvalidOperationException("대상 창이 응답하지 않습니다.");
-                bool synced=SyncGameWindow(nowMs,waitForAim);
+                bool synced=!suspendAll && SyncGameWindow(nowMs,waitForAim);
+                FocusPaused=!suspendAll && ForegroundOnly && !synced;
                 if (sequences.Count!=0)
                     TickSequences(nowMs,paused || waitForAim || !synced);
+                // Focus loss suspends every rule, including rows exempt from the
+                // manual pause key. Never send a background activation in this mode.
+                if(FocusPaused || suspendAll){
+                    foreach(Slot slot in slots){
+                        Release(slot);
+                        slot.Paused=true;
+                    }
+                    return;
+                }
                 if (waitForAim || activationRetry.Count>0)
                 {
                     // Do not re-arm a held skill before the target point is ready.
@@ -497,15 +513,21 @@ namespace KeyWindow
                     if (r.Hold) { s.Up=long.MaxValue; continue; }
                     int duration = Probing ? 80 : r.PressMs>0 ? r.PressMs : timerRandom.Next(profile.MinPress, profile.MaxPress+1);
                     s.Up = nowMs + duration;
-                    // A fixed cadence is anchored to the previous deadline so timer rounding
-                    // does not accumulate. If late, skip any missed presses and restart cleanly.
                     int randomMs=profile.RandomEnabled ? r.RandomMs : 0;
-                    if (!Probing && r.PressMs>0 && randomMs==0)
+                    if (randomMs>0)
                     {
+                        // INPUT varies the interval in both directions. Limit the range
+                        // before sampling so short intervals do not pile up at 1 ms.
+                        int lower=Math.Max(1,r.Interval-randomMs);
+                        s.Next=nowMs+timerRandom.Next(lower,r.Interval+randomMs+1);
+                    }
+                    else if (!Probing && r.PressMs>0)
+                    {
+                        // Anchor fixed intervals to the deadline unless a tick was missed.
                         long due = s.Next + r.Interval;
                         s.Next = due > nowMs + duration + 20 ? due : nowMs + r.Interval;
                     }
-                    else s.Next = nowMs + r.Interval + timerRandom.Next(randomMs+1);
+                    else s.Next=nowMs+r.Interval;
                 }
             }
             catch (Exception e)
@@ -519,6 +541,7 @@ namespace KeyWindow
         public void Stop()
         {
             Running = false;
+            FocusPaused=false;
             Probing = false;
             SequenceOnly = false;
             bool failed = false;

@@ -4,6 +4,7 @@ using System.Drawing;
 using System.IO;
 using System.Linq;
 using System.Windows.Forms;
+using CheckBoxState=System.Windows.Forms.VisualStyles.CheckBoxState;
 
 namespace KeyWindow
 {
@@ -53,16 +54,16 @@ namespace KeyWindow
         const int ClearWidth=20;
         protected override void OnPaint(PaintEventArgs e)
         {
-            e.Graphics.Clear(armed ? Color.FromArgb(47,82,108) : hover ? Color.FromArgb(97,97,97) : Surface.Edge);
+            e.Graphics.Clear((armed ? Surface.Armed : hover ? Surface.Hover : Surface.Edge).Value);
             string s=armed ? "키 입력" : Text;
             bool clear=Enabled && !armed && value!=Keys.None;
             var flags=TextFormatFlags.VerticalCenter|TextFormatFlags.Left|TextFormatFlags.SingleLine|TextFormatFlags.EndEllipsis|TextFormatFlags.NoPrefix|TextFormatFlags.NoPadding;
             TextRenderer.DrawText(e.Graphics,s,Font,new Rectangle(3,0,Width-(clear ? ClearWidth+3 : 6),Height),
-                Enabled ? Surface.Ink : Color.Silver,flags);
+                (Enabled ? Surface.Ink : Surface.Subdued).Value,flags);
             if(clear)
                 TextRenderer.DrawText(e.Graphics,"×",Font,new Rectangle(Width-ClearWidth,0,ClearWidth,Height),
-                    Color.LightGray,TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter|TextFormatFlags.NoPadding);
-            if(Focused)ControlPaint.DrawBorder(e.Graphics,ClientRectangle,armed ? Surface.Accent : Color.Silver,ButtonBorderStyle.Solid);
+                    Surface.Muted.Value,TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter|TextFormatFlags.NoPadding);
+            if(Focused)ControlPaint.DrawBorder(e.Graphics,ClientRectangle,Surface.Accent.Value,ButtonBorderStyle.Solid);
         }
         protected override void OnMouseEnter(EventArgs e){base.OnMouseEnter(e);hover=true;Invalidate();}
         protected override void OnMouseLeave(EventArgs e){base.OnMouseLeave(e);hover=false;Invalidate();}
@@ -99,14 +100,13 @@ namespace KeyWindow
         }
     }
 
-    internal sealed class TimeField : TextBox
+    internal sealed class TimeField : TextBox,IThemed
     {
         internal TimeField(Control parent,string name,int x,int y,int width)
         {
             AccessibleName=name;
             Font=Surface.FontAt(14,false);
-            BackColor=Surface.Edge;
-            ForeColor=Surface.Ink;
+            ApplyTheme();
             BorderStyle=BorderStyle.FixedSingle;
             MaxLength=8;
             TextAlign=HorizontalAlignment.Right;
@@ -135,9 +135,59 @@ namespace KeyWindow
         protected override void OnReadOnlyChanged(EventArgs e)
         {
             base.OnReadOnlyChanged(e);
-            BackColor=ReadOnly ? Color.FromArgb(65,65,65) : Surface.Edge;
-            ForeColor=ReadOnly ? Color.FromArgb(164,164,164) : Surface.Ink;
+            ApplyTheme();
             TabStop=!ReadOnly;
+        }
+        public void ApplyTheme()
+        {
+            BackColor=(ReadOnly ? Surface.Inactive : Surface.Edge).Value;
+            ForeColor=(ReadOnly ? Surface.Subdued : Surface.Ink).Value;
+        }
+        protected override void OnEnabledChanged(EventArgs e)
+        {
+            // A disabled native edit box forces gray text even on a dark background.
+            SetStyle(ControlStyles.UserPaint,!Enabled);
+            base.OnEnabledChanged(e);
+            Invalidate();
+        }
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            if(Enabled){base.OnPaint(e);return;}
+            e.Graphics.Clear(Surface.Inactive.Value);
+            TextRenderer.DrawText(e.Graphics,Text,Font,ClientRectangle,Surface.Subdued.Value,
+                TextFormatFlags.Right|TextFormatFlags.VerticalCenter|TextFormatFlags.NoPadding);
+        }
+    }
+
+    internal sealed class OptionCheck : CheckBox
+    {
+        internal OptionCheck()
+        {
+            Font=Surface.FontAt(13,false);
+            DoubleBuffered=true;
+        }
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            // ButtonBase can reuse the old frame. Clear it and use the same layout
+            // in both states so changing styles or starting a run never doubles the text.
+            e.Graphics.Clear(BackColor);
+            bool hot=Enabled && Visible && ClientRectangle.Contains(PointToClient(MousePosition));
+            bool down=hot && Capture && (MouseButtons&MouseButtons.Left)!=0;
+            var state=Checked
+                ? !Enabled ? CheckBoxState.CheckedDisabled : down ? CheckBoxState.CheckedPressed :
+                    hot ? CheckBoxState.CheckedHot : CheckBoxState.CheckedNormal
+                : !Enabled ? CheckBoxState.UncheckedDisabled : down ? CheckBoxState.UncheckedPressed :
+                    hot ? CheckBoxState.UncheckedHot : CheckBoxState.UncheckedNormal;
+            var glyph=CheckBoxRenderer.GetGlyphSize(e.Graphics,state);
+            int top=(Height-glyph.Height)/2;
+            CheckBoxRenderer.DrawCheckBox(e.Graphics,new Point(0,top),state);
+            int offset=glyph.Width+5;
+            var bounds=new Rectangle(offset,0,Width-offset,Height);
+            var ink=(Enabled ? Surface.Ink : Surface.Subdued).Value;
+            TextRenderer.DrawText(e.Graphics,Text,Font,bounds,ink,
+                TextFormatFlags.Left|TextFormatFlags.VerticalCenter|TextFormatFlags.SingleLine|
+                TextFormatFlags.NoPrefix|TextFormatFlags.NoPadding);
+            if(Focused && ShowFocusCues)ControlPaint.DrawFocusRectangle(e.Graphics,bounds,ink,BackColor);
         }
     }
 
@@ -155,12 +205,12 @@ namespace KeyWindow
         protected override void OnPaint(PaintEventArgs e)
         {
             base.OnPaint(e);
-            using(var pen=new Pen(Color.FromArgb(100,100,100)))e.Graphics.DrawRectangle(pen,0,10,Width-1,Height-11);
-            TextRenderer.DrawText(e.Graphics," "+title+" ",Font,new Point(7,0),Surface.Ink,BackColor,TextFormatFlags.NoPrefix);
+            using(var pen=new Pen(Surface.Border.Value))e.Graphics.DrawRectangle(pen,0,10,Width-1,Height-11);
+            TextRenderer.DrawText(e.Graphics," "+title+" ",Font,new Point(7,0),Surface.Ink.Value,BackColor,TextFormatFlags.NoPrefix);
         }
     }
 
-    internal sealed class Choice : ComboBox
+    internal sealed class Choice : ComboBox,IThemed
     {
         internal Choice(Control parent,string name,int x,int y,int w,params string[] items)
         {
@@ -169,20 +219,25 @@ namespace KeyWindow
             DrawMode=DrawMode.OwnerDrawFixed;
             ItemHeight=Surface.Px(19);
             DropDownStyle=ComboBoxStyle.DropDownList;
-            BackColor=Color.FromArgb(61,61,61);
-            ForeColor=Surface.Ink;
+            ApplyTheme();
             FlatStyle=FlatStyle.Flat;
             Items.AddRange(items);
             SelectedIndex=0;
             parent.Controls.Add(this);
         }
+        public void ApplyTheme()
+        {
+            BackColor=Surface.Input.Value;
+            ForeColor=Surface.Ink.Value;
+        }
         protected override void OnDrawItem(DrawItemEventArgs e)
         {
             if(e.Index<0)return;
             bool selected=(e.State&DrawItemState.Selected)!=0;
-            using(var b=new SolidBrush(selected ? Color.FromArgb(44,100,154):BackColor))
+            using(var b=new SolidBrush(selected ? Surface.Selected.Value : BackColor))
                 e.Graphics.FillRectangle(b,e.Bounds);
-            TextRenderer.DrawText(e.Graphics,Items[e.Index].ToString(),Font,e.Bounds,Enabled ? ForeColor : Color.Silver,
+            Color ink=selected ? Surface.OnColor.Value : Enabled ? ForeColor : Surface.Subdued.Value;
+            TextRenderer.DrawText(e.Graphics,Items[e.Index].ToString(),Font,e.Bounds,ink,
                 TextFormatFlags.Left|TextFormatFlags.VerticalCenter|TextFormatFlags.NoPrefix);
         }
         protected override void WndProc(ref Message m)
@@ -193,15 +248,16 @@ namespace KeyWindow
             if(!IsHandleCreated || (m.Msg!=0xF && !print))return;
             using(var g=print ? Graphics.FromHdc(m.WParam) : Graphics.FromHwnd(Handle)){
                 using(var brush=new SolidBrush(BackColor))g.FillRectangle(brush,ClientRectangle);
-                Color border=Focused ? Surface.Accent : Color.FromArgb(100,100,100);
+                Color border=(Focused ? Surface.Accent : Surface.Border).Value;
                 using(var p=new Pen(border)){
                     g.DrawRectangle(p,0,0,Width-1,Height-1);
                     g.DrawLine(p,Width-23,0,Width-23,Height-1);
                 }
                 int mid=Height/2;
-                using(var p=new Pen(Enabled ? Surface.Ink : Color.Silver))
+                Color ink=(Enabled ? Surface.Ink : Surface.Subdued).Value;
+                using(var p=new Pen(ink))
                     g.DrawLines(p,new[]{new Point(Width-16,mid-2),new Point(Width-12,mid+2),new Point(Width-8,mid-2)});
-                TextRenderer.DrawText(g,Text,Font,new Rectangle(3,0,Width-25,Height),Enabled ? Surface.Ink : Color.Silver,
+                TextRenderer.DrawText(g,Text,Font,new Rectangle(3,0,Width-25,Height),ink,
                     TextFormatFlags.Left|TextFormatFlags.VerticalCenter|TextFormatFlags.NoPrefix|TextFormatFlags.SingleLine);
             }
         }
@@ -277,7 +333,7 @@ namespace KeyWindow
         readonly ToolTip tip=new ToolTip();
         readonly Panel rows;
         readonly KeyField trigger;
-        readonly Label message;
+        readonly CaptionLabel message;
         readonly Button add;
         readonly int slot;
         internal KeySequence Result {get;private set;}
@@ -291,7 +347,7 @@ namespace KeyWindow
             string other=conflict==null ? null : conflict(key,step);
             if(other==null && step && Profile.Overlaps(trigger.Value,key))other="현재 실행 키";
             if(other==null && !step && lines.Any(l=>Profile.Overlaps(l.Key.Value,key)))other="현재 연속 키의 단계";
-            message.ForeColor=other==null ? Muted : Amber;
+            message.SetTone(other==null ? Muted : Amber);
             message.Text=other==null ? "입력 칸을 클릭하고 키를 누르세요." :
                 "키 중복  ·  "+KeyName(key)+" 키는 ‘"+other+"’에서 이미 사용 중입니다.";
             return other==null;
@@ -313,13 +369,13 @@ namespace KeyWindow
             Caption(this,"동작 키",67,57,78,24,Muted,13);
             Caption(this,"뗀 후 대기 (ms)",152,57,136,24,Muted,13);
             Caption(this,"순서 변경",288,57,124,24,Muted,13);
-            rows=new Panel{Bounds=Box(12,84,436,267),BackColor=Back,AutoScroll=true};
+            rows=new Panel{Bounds=Box(12,84,436,267),AutoScroll=true};
             Controls.Add(rows);
             add=ActionButton(this,"+  단계 추가",16,360,132,32,delegate { AddLine(Keys.None,0); });
             Caption(this,"최대 32단계  ·  마지막 대기 후 처음부터 반복",156,358,292,36,Muted,12);
             message=Caption(this,"입력 칸을 클릭하고 키를 누르세요.",16,401,220,49,Muted,13);
             message.TextChanged+=delegate {tip.SetToolTip(message,message.Text);};
-            ActionButton(this,"확인",250,407,94,38,Commit).BackColor=Color.FromArgb(0,101,175);
+            ActionButton(this,"확인",250,407,94,38,Commit).SetColors(Primary,OnColor);
             var cancel=ActionButton(this,"취소",351,407,94,38,delegate {DialogResult=DialogResult.Cancel;});
             CancelButton=cancel;
             foreach(var step in steps)AddLine(step.Key,step.WaitMs);
@@ -391,7 +447,7 @@ namespace KeyWindow
         void Commit(object sender,EventArgs args)
         {
             try {Result=ReadSequence();DialogResult=DialogResult.OK;}
-            catch(InvalidDataException e){message.ForeColor=Amber;message.Text=e.Message;}
+            catch(InvalidDataException e){message.SetTone(Amber);message.Text=e.Message;}
         }
     }
 }

@@ -56,7 +56,7 @@ namespace KeyWindow
                 using(var m=new MainForm())
                 using(var receiver=new ReceiverForm()){
                     Get<Timer>(m,"timer").Stop();
-                    var profile=Profile.Default();
+                    var profile=TestProfiles.WithRules();
                     profile.Sequences.Add(new KeySequence{Slot=1,Trigger=Keys.F5,Steps={
                         new SequenceStep{Key=Keys.A,WaitMs=100},new SequenceStep{Key=Keys.B,WaitMs=200}}});
                     profile.Sequences.Add(new KeySequence{Slot=2,Trigger=Keys.F6,Steps={new SequenceStep{Key=Keys.C,WaitMs=300}}});
@@ -127,16 +127,178 @@ namespace KeyWindow
                 }
             }finally{if(File.Exists(file))File.Delete(file);}
         }
+        static void PaintCheck(CheckBox check,Bitmap image,bool fresh)
+        {
+            using(var graphics=Graphics.FromImage(image))
+            using(var paint=new PaintEventArgs(graphics,check.ClientRectangle)){
+                if(fresh)graphics.Clear(check.BackColor);
+                check.GetType().GetMethod("OnPaint",Private).Invoke(check,new object[]{paint});
+            }
+        }
+        static bool SamePixels(Bitmap a,Bitmap b)
+        {
+            for(int y=0;y<a.Height;y++)
+                for(int x=0;x<a.Width;x++)
+                    if(a.GetPixel(x,y)!=b.GetPixel(x,y))return false;
+            return true;
+        }
+        static bool CenteredOption(CheckBox check)
+        {
+            using(var image=new Bitmap(check.Width,check.Height)){
+                PaintCheck(check,image,true);
+                int split;
+                using(var graphics=Graphics.FromImage(image))
+                    split=CheckBoxRenderer.GetGlyphSize(graphics,
+                        System.Windows.Forms.VisualStyles.CheckBoxState.UncheckedNormal).Width+2;
+                int[] top={check.Height,check.Height},bottom={-1,-1};
+                for(int y=0;y<image.Height;y++)
+                    for(int x=0;x<image.Width;x++){
+                        if(image.GetPixel(x,y).ToArgb()==check.BackColor.ToArgb())continue;
+                        int i=x<split ? 0 : 1;
+                        top[i]=Math.Min(top[i],y);
+                        bottom[i]=Math.Max(bottom[i],y);
+                    }
+                return bottom[0]>=0 && bottom[1]>=0 &&
+                    Math.Abs(top[0]+bottom[0]-top[1]-bottom[1])<=4;
+            }
+        }
+        static void TestOptionRepaint()
+        {
+            using(var receiver=new ReceiverForm())
+            using(var m=new MainForm()){
+                Get<Timer>(m,"timer").Stop();
+                m.Display(TestProfiles.WithRules(),null);
+                Bind(m,receiver);
+                var style=Get<Choice>(m,"style");
+                var check=Get<CheckBox>(m,"random");
+                var minimize=Get<CheckBox>(m,"autoPark");
+                style.SelectedIndex=(int)AppStyle.Dark;
+                using(var reused=new Bitmap(check.Width,check.Height))
+                using(var clean=new Bitmap(check.Width,check.Height)){
+                    // An already displayed checkbox can be repainted over its last frame.
+                    // A clean DrawToBitmap alone misses text left behind on a state change.
+                    PaintCheck(check,reused,true);
+                    Expect(CenteredOption(check) && CenteredOption(minimize),
+                        "Idle random and auto-minimize labels align with their checkboxes");
+                    Sample(m,0,true);Sample(m,10,true,Keys.F1);
+                    foreach(var mode in new[]{AppStyle.Dark,AppStyle.Light,AppStyle.System,AppStyle.Dark}){
+                        style.SelectedIndex=(int)mode;
+                        PaintCheck(check,reused,false);
+                        PaintCheck(check,clean,true);
+                        Expect(!check.Enabled && SamePixels(reused,clean) && CenteredOption(check) && CenteredOption(minimize),
+                            "Running options stay aligned without old text in "+mode);
+                    }
+                    Sample(m,20,true,Keys.F2);
+                    PaintCheck(check,reused,false);
+                    PaintCheck(check,clean,true);
+                    Expect(check.Enabled && SamePixels(reused,clean),"Stopping clears the disabled random-mode label");
+                    minimize.Enabled=false;
+                    Expect(CenteredOption(minimize),"Disabled auto-minimize text stays aligned");
+                }
+                style.SelectedIndex=(int)AppStyle.System;
+            }
+        }
+        static void TestStyles()
+        {
+            using(var m=new MainForm())
+            using(var receiver=new ReceiverForm())
+            using(var dialog=new SequenceDialog(1,Keys.F5,new List<SequenceStep>())){
+                Get<Timer>(m,"timer").Stop();
+                var style=Get<Choice>(m,"style");
+                Expect(style.Items.Cast<string>().SequenceEqual(new[]{"시스템","라이트","다크"}) &&
+                    style.SelectedIndex==(int)AppStyle.System && Surface.Dark==Surface.SystemDark(),
+                    "Style defaults to the Windows app setting");
+                m.AddOwnedForm(receiver);
+                m.AddOwnedForm(dialog);
+                var profile=TestProfiles.WithRules();
+                var file=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"style.ini");
+                m.Display(profile,file);
+                var rows=Get<RuleRow[]>(m,"rules");
+                var step=Get<Panel>(dialog,"rows").Controls.OfType<TimeField>().First();
+                foreach(var mode in new[]{AppStyle.Light,AppStyle.Dark}){
+                    style.SelectedIndex=(int)mode;
+                    Draw(m,"style-test-"+mode);
+                    bool dark=mode==AppStyle.Dark;
+                    Expect(Surface.Dark==dark && (m.BackColor.GetBrightness()<m.ForeColor.GetBrightness())==dark &&
+                        receiver.BackColor==m.BackColor && dialog.BackColor==m.BackColor &&
+                        Get<Label>(receiver,"held").ForeColor==Surface.Accent.Value &&
+                        Get<Label>(dialog,"message").ForeColor==Surface.Muted.Value,
+                        mode+" repaints the editor and both open helper windows");
+                    var key=rows[0].Key;
+                    using(var bitmap=new Bitmap(key.Width,key.Height)){
+                        key.DrawToBitmap(bitmap,new Rectangle(Point.Empty,key.Size));
+                        Expect(bitmap.GetPixel(2,2).ToArgb()==Surface.Edge.Value.ToArgb() &&
+                            rows[0].Interval.BackColor==Surface.Edge.Value && rows[3].Interval.ReadOnly &&
+                            rows[3].Interval.BackColor==Surface.Inactive.Value && step.BackColor==Surface.Edge.Value &&
+                            style.BackColor==Surface.Input.Value && style.ForeColor==Surface.Ink.Value,
+                            mode+" updates custom keys, choices and editable and read-only timing fields");
+                    }
+                    m.SetStylePreference(mode,delegate{throw new Exception("Explicit styles must ignore Windows changes");});
+                }
+                Expect(Get<Profile>(m,"profile")==profile && Get<string>(m,"path")==file && !Get<bool>(m,"dirty"),
+                    "Style selection leaves the loaded profile and its saved state untouched");
+                style.SelectedIndex=(int)AppStyle.System;
+                m.SetStylePreference(AppStyle.System,()=>false);
+                var light=receiver.BackColor;
+                m.SetStylePreference(AppStyle.System,()=>true);
+                Expect(Surface.Dark && receiver.BackColor!=light && dialog.BackColor==m.BackColor,
+                    "System mode follows live Windows app color changes in owned forms");
+                rows[0].Interval.Text="750";
+                Bind(m,receiver);
+                Sample(m,0,true);Sample(m,10,true,Keys.F1);
+                var engine=Get<Engine>(m,"engine");
+                style.SelectedIndex=(int)AppStyle.Light;
+                Sample(m,180,true);
+                Expect(style.Enabled && !Get<Button>(m,"recent").Enabled && !Surface.Dark && engine.Running && engine==Get<Engine>(m,"engine") &&
+                    engine.FourHeld && engine.FourCount==1 && Held(receiver)=="4" && Get<bool>(m,"dirty") &&
+                    rows[0].Interval.Text=="750","Changing style during a run keeps held keys and unsaved edits");
+                Sample(m,200,true,Keys.F2);
+                style.SelectedIndex=(int)AppStyle.System;
+                Expect(!engine.Running && Get<Button>(m,"recent").Enabled && Held(receiver)=="—" && Surface.Dark==Surface.SystemDark(),
+                    "Stop still releases input and returning to System reads the current Windows setting");
+            }
+        }
         static void RunTests()
         {
             using(var m=new MainForm())
             using(var receiver=new ReceiverForm())
             {
                 Get<Timer>(m,"timer").Stop();
-                Draw(m,"initial");
                 var rows=Get<RuleRow[]>(m,"rules");
-                Expect(m.Text=="운석낙하" && rows.Length==9 && rows[3].Type.SelectedItem.ToString()=="누르고있기","Default title, nine keyboard rows and D4 hold");
+                var initial=m.ReadEditor();
+                Expect(m.Text=="새 파일" && Get<string>(m,"path")==null && !Get<bool>(m,"dirty"),
+                    "An editor without a session opens an unmodified new file");
+                Expect(initial.StartKeys.SequenceEqual(new[]{Keys.F1}) && initial.Stops.SequenceEqual(new[]{Keys.F2}) &&
+                    initial.Pauses.Count==0 && initial.RandomEnabled,"New file has only F1 and F2 assigned and random mode enabled");
+                Expect(rows.Length==9 && rows.All(r=>r.Key.Value==Keys.None) && initial.Rules.Count==0 &&
+                    initial.DisabledRules.Count==0 && initial.Sequences.Count==0,"New file has no actions or sequences");
                 Expect(!Get<Button>(m,"run").Enabled,"Cannot run without binding");
+                // Render the shipped example when available without touching the user's session.
+                string example=Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"..","ini","연속키 예제.ini"));
+                if(File.Exists(example)){
+                    var loaded=Profile.Read(example);
+                    m.Display(loaded,example);
+                    var sequence=loaded.Sequences.Single(s=>s.Trigger==Keys.F7);
+                    using(var dialog=new SequenceDialog(sequence.Slot,sequence.Trigger,sequence.Steps)){
+                        Draw(dialog,"sequence-long");
+                        var panel=Get<Panel>(dialog,"rows");
+                        var last=panel.Controls.OfType<KeyField>().Last();
+                        panel.ScrollControlIntoView(last);
+                        Expect(dialog.ReadSequence().Steps.Count==32 && !Get<Button>(dialog,"add").Enabled &&
+                            panel.AutoScroll && last.Bottom<=panel.ClientSize.Height && last.Top>=0,
+                            "All 32 example steps fit the editor by scrolling to the last key");
+                        Draw(dialog,"sequence-end");
+                    }
+                }
+                Draw(m,"initial");
+                var style=Get<Choice>(m,"style");
+                foreach(var mode in new[]{AppStyle.Light,AppStyle.Dark}){
+                    style.SelectedIndex=(int)mode;
+                    Draw(m,"style-"+mode);
+                }
+                style.SelectedIndex=(int)AppStyle.System;
+                m.Display(TestProfiles.WithRules(),null);
+                Expect(rows[3].Key.Value==Keys.D4 && rows[3].Type.SelectedItem.ToString()=="누르고있기","Test profile displays D4 hold");
                 Bind(m,receiver);
                 Sample(m,0,false,Keys.F1);
                 Expect(Get<Engine>(m,"engine")==null,"Start ignored outside target");
@@ -269,6 +431,8 @@ namespace KeyWindow
                 Application.SetCompatibleTextRenderingDefault(false);
                 RunTests();
                 TestExtraStartsAndDuplicates();
+                TestStyles();
+                TestOptionRepaint();
                 return 0;
             }catch(Exception e){Console.Error.WriteLine(e);return 1;}
         }

@@ -7,16 +7,23 @@ using System.Text;
 
 namespace KeyWindow
 {
+    internal enum AppStyle { System, Light, Dark }
+
     // Portable per-installation state. Keep this separate from INPUT's keyboard profiles.
     internal sealed class WindowSession
     {
         const string Header="KeyWindow/1";
         const string AutoParkFlag="AutoPark=1";
         const string NativeMinimizeFlag="NativeMinimize=1";
+        const string RecentPrefix="Recent=";
+        internal const int RecentLimit=8;
+        // null is a pre-history session. An empty list was explicitly cleared.
+        internal List<string> RecentFiles;
         internal Point Position;
         internal string LastIni;
         internal bool AutoPark;
         internal bool NativeMinimize;
+        internal AppStyle Style;
         static readonly CultureInfo Invariant=CultureInfo.InvariantCulture;
 
         static string StateDirectory(string file)
@@ -39,7 +46,7 @@ namespace KeyWindow
             return ini;
         }
 
-        static string StoredIni(string file,string ini)
+        internal static string StoredIni(string file,string ini)
         {
             string full=ResolveIni(file,ini);
             if(full==null)return "";
@@ -67,16 +74,36 @@ namespace KeyWindow
             if(new FileInfo(file).Length>64*1024)throw new InvalidDataException();
             var lines=File.ReadAllLines(file,new UTF8Encoding(false,true));
             int x,y;
-            if(lines.Length<4 || lines.Length>6 || lines[0]!=Header ||
+            if(lines.Length<4 || lines.Length>7+RecentLimit || lines[0]!=Header ||
                 !int.TryParse(lines[1],NumberStyles.Integer,Invariant,out x) ||
                 !int.TryParse(lines[2],NumberStyles.Integer,Invariant,out y) ||
                 Math.Abs((long)x)>10000000 || Math.Abs((long)y)>10000000)
                 throw new InvalidDataException();
             var session=new WindowSession{ Position=new Point(x,y), LastIni=ResolveIni(file,lines[3]) };
+            bool hasStyle=false;
             for(int i=4;i<lines.Length;i++)
             {
                 if(lines[i]==AutoParkFlag && !session.AutoPark)session.AutoPark=true;
                 else if(lines[i]==NativeMinimizeFlag && !session.NativeMinimize)session.NativeMinimize=true;
+                else if(lines[i].StartsWith(RecentPrefix,StringComparison.Ordinal))
+                {
+                    string item=ResolveIni(file,lines[i].Substring(RecentPrefix.Length));
+                    if(session.RecentFiles==null)session.RecentFiles=new List<string>();
+                    else if(item==null || session.RecentFiles.Count==0 || session.RecentFiles.Count>=RecentLimit)
+                        throw new InvalidDataException();
+                    if(item!=null && !session.RecentFiles.Exists(p=>string.Equals(p,item,StringComparison.OrdinalIgnoreCase)))
+                        session.RecentFiles.Add(item);
+                }
+                else if(!hasStyle && lines[i].StartsWith("Style=",StringComparison.Ordinal))
+                {
+                    hasStyle=true;
+                    switch(lines[i]){
+                        case "Style=Light": session.Style=AppStyle.Light; break;
+                        case "Style=Dark": session.Style=AppStyle.Dark; break;
+                        case "Style=System": session.Style=AppStyle.System; break;
+                        default: throw new InvalidDataException();
+                    }
+                }
                 else throw new InvalidDataException();
             }
             return session;
@@ -97,6 +124,11 @@ namespace KeyWindow
                     StoredIni(file,LastIni)};
                 if(AutoPark)lines.Add(AutoParkFlag);
                 if(NativeMinimize)lines.Add(NativeMinimizeFlag);
+                if(Style!=AppStyle.System)lines.Add("Style="+Style);
+                if(RecentFiles!=null){
+                    if(RecentFiles.Count==0)lines.Add(RecentPrefix);
+                    foreach(string recent in RecentFiles)lines.Add(RecentPrefix+StoredIni(file,recent));
+                }
                 File.WriteAllLines(temp,lines,new UTF8Encoding(false));
                 if(File.Exists(file))File.Replace(temp,file,null);
                 else File.Move(temp,file);

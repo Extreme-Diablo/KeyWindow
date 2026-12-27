@@ -5,6 +5,8 @@ using System.Runtime.InteropServices;
 
 namespace KeyWindow
 {
+    internal enum GameDisplay { Windowed, FullScreen, Maximized }
+
     // The initial focus change and a safe opportunity to position the window
     // have different deadlines. Mouse activity must never restart the first one.
     internal sealed class AimSchedule
@@ -110,9 +112,24 @@ namespace KeyWindow
             if(!ClientToScreen(w,ref p))throw new InvalidOperationException("게임 화면 위치를 확인하지 못했습니다.");
             return p;
         }
+        const int Caption=0x00C00000;
+        internal static GameDisplay DetectDisplay(Target t)
+        {
+            if(t==null || !t.IsGame || t.Demo || t.Minimized)return GameDisplay.Windowed;
+            IntPtr w=t.Window;
+            if(IsZoomed(w))return GameDisplay.Maximized;
+            // Borderless games can cover the monitor without setting WS_MAXIMIZE.
+            if((GetWindowLong(w,-16)&Caption)!=Caption)return GameDisplay.FullScreen;
+            var dpi=EnterPixels();
+            try{
+                var client=new Rectangle(Origin(w),SizeOf(w));
+                return client.Contains(System.Windows.Forms.Screen.FromHandle(w).Bounds)
+                    ? GameDisplay.FullScreen : GameDisplay.Windowed;
+            }finally{SetThreadDpiAwarenessContext(dpi);}
+        }
         static bool Normal(IntPtr w)
         {
-            return (GetWindowLong(w,-16)&0xC00000)==0xC00000 && !IsZoomed(w) && (GetWindowLong(w,-20)&8)==0;
+            return (GetWindowLong(w,-16)&Caption)==Caption && !IsZoomed(w) && (GetWindowLong(w,-20)&8)==0;
         }
         internal static AimSession Capture(Target t)
         {
@@ -122,9 +139,22 @@ namespace KeyWindow
                 if(!Normal(t.Window))return null;
                 Size size=SizeOf(t.Window);
                 Point cursor;
-                if(!GetCursorPos(out cursor)||!t.Foreground)return null;
-                return FromPoint(t,cursor-(Size)Origin(t.Window),size);
+                if(!GetCursorPos(out cursor))return null;
+                Point point=cursor-(Size)Origin(t.Window);
+                return t.Foreground && !t.Minimized ? FromPoint(t,point,size) : null;
             }finally{SetThreadDpiAwarenessContext(dpi);}
+        }
+        internal static bool Recapture(Target t,ref AimSession current,Func<Target,AimSession> capture)
+        {
+            // Never discard the saved window position while a transfer is in flight.
+            if(current!=null && (current.moved || current.target!=t))return false;
+            if(DetectDisplay(t)!=GameDisplay.Windowed)return false;
+            var next=capture(t);
+            if(next==null || next.target!=t)return false;
+            // A new anchor starts a fresh delivery schedule, not a new input run.
+            if(current!=null)next.Updates=current.Updates;
+            current=next;
+            return true;
         }
         internal static AimSession FromPoint(Target t,Point point,Size size)
         {

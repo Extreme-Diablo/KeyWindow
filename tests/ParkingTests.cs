@@ -84,6 +84,7 @@ namespace KeyWindow
         static void Bind(MainForm f,Target target)
         {
             if(f.Handle==IntPtr.Zero || f.Visible)throw new Exception("Expected a hidden helper");
+            f.Display(TestProfiles.WithRules(),null);
             typeof(MainForm).GetField("target",Private).SetValue(f,target);
             typeof(MainForm).GetMethod("UpdateView",Private).Invoke(f,null);
         }
@@ -114,6 +115,49 @@ namespace KeyWindow
             return MonitorFromWindow(game.Handle,0)==IntPtr.Zero;
         }
 
+        static void DirectPlayDisplay(GameDisplay mode)
+        {
+            using(var game=new PrivateGame())
+            using(var f=new MainForm()){
+                Field<Timer>(f,"timer").Stop();
+                if(mode==GameDisplay.FullScreen)game.FormBorderStyle=FormBorderStyle.None;
+                game.Show();
+                Application.DoEvents();
+                var target=GameTarget(game);
+                var original=GetWindowLong(game.Handle,-16);
+                // A private maximized window style exercises IsZoomed without bringing
+                // a window to the foreground or covering the user's desktop.
+                if(mode==GameDisplay.Maximized)SetWindowLong(game.Handle,-16,original|0x01000000);
+                try{
+                    Bind(f,target);
+                    var auto=Field<CheckBox>(f,"autoPark");
+                    var run=Field<Button>(f,"run");
+                    var toggle=Field<Button>(f,"parkToggle");
+                    var home=game.Bounds;
+                    auto.Checked=true;
+                    Check(AimSession.DetectDisplay(target)==mode,"Recognize private game display "+mode);
+                    Click(run);
+                    var engine=Field<Engine>(f,"engine");
+                    Sample(f,1000,false);
+                    Sample(f,3000,false);
+                    Check(engine.ForegroundOnly && engine.FocusPaused && engine.Running &&
+                        Field<AimSession>(f,"aim")==null && f.TaskbarState==8 &&
+                        Field<Label>(f,"meter").Text.Contains("게임 복귀 대기"),
+                        "Inactive direct-play start waits for focus without a cursor anchor in "+mode);
+                    Check(!auto.Enabled && auto.Checked && !toggle.Enabled && !Outside(game) &&
+                        game.Bounds==home && game.Activations==0 && game.Presses==0,
+                        "No activation, keystrokes or automatic parking during focus pause in "+mode);
+                    Check(!f.RecaptureAim(Keys.F1,t=>AimSession.FromPoint(t,new Point(10,20),game.ClientSize)),
+                        "A running direct-play session ignores re-aim in "+mode);
+                    Click(run);
+                    Check(!engine.Running && f.TaskbarState==0 && auto.Enabled && auto.Checked,
+                        "Stopping direct play keeps the saved automatic minimize preference in "+mode);
+                }finally{
+                    if(mode==GameDisplay.Maximized)SetWindowLong(game.Handle,-16,original);
+                }
+            }
+        }
+
         static void Run()
         {
             using(var game=new PrivateGame())
@@ -138,6 +182,8 @@ namespace KeyWindow
 
                 var target=GameTarget(game);
                 Bind(f,target);
+                Check(AimSession.DetectDisplay(target)==GameDisplay.Windowed,
+                    "A normal captioned window retains the background input path");
                 var mode=Field<Choice>(f,"parkMode");
                 Check(mode.SelectedIndex==0 && mode.Enabled,"Off-screen positioning is the default mode");
                 Click(toggle);
@@ -599,11 +645,101 @@ namespace KeyWindow
                     "Stop during backoff cancels delivery, releases input and keeps the target");
             }
         }
+        static void RecaptureAim()
+        {
+            using(var game=new PrivateGame())
+            using(var f=new MainForm()){
+                Field<Timer>(f,"timer").Stop();
+                game.Show();
+                Application.DoEvents();
+                var target=GameTarget(game);
+                Bind(f,target);
+                var home=game.Bounds;
+                var profile=Field<Profile>(f,"profile");
+                profile.MinPress=profile.MaxPress=20;
+                profile.ExtraStarts.Add(Keys.F8);
+                var run=Field<Button>(f,"run");
+                Click(run);
+                var engine=Field<Engine>(f,"engine");
+                var sequence=new KeySequence{Slot=1,Trigger=Keys.F5,Steps={
+                    new SequenceStep{Key=Keys.A,WaitMs=100},new SequenceStep{Key=Keys.B,WaitMs=100}}};
+                engine.StartSequence(sequence,1000);
+                engine.Tick(1000,false);
+                engine.Tick(1020,false);
+                var progress=engine.Progress(sequence,1050).Value;
+                int count=engine.Count;
+                Check(Field<AimSession>(f,"aim")==null && engine.FourHeld && progress.RemainingMs==70 &&
+                    f.RecaptureAim(Keys.F1,t=>AimSession.FromPoint(t,new Point(10,20),game.ClientSize)),
+                    "A start key can add aim after a button start without restarting");
+                var first=Field<AimSession>(f,"aim");
+                typeof(AimSession).GetProperty("Updates").GetSetMethod(true).Invoke(first,new object[]{7});
+                ((AimSchedule)typeof(AimSession).GetField("schedule",Private).GetValue(first)).Delivered();
+                Check(!f.RecaptureAim(Keys.F1,AimSession.Capture) &&
+                    !f.RecaptureAim(Keys.F1,t=>AimSession.FromPoint(t,new Point(-1,20),game.ClientSize)) &&
+                    !f.RecaptureAim(Keys.F1,t=>{throw new InvalidOperationException("unavailable");}) &&
+                    Field<AimSession>(f,"aim")==first && first.Delivered && first.Updates==7 && engine.Running,
+                    "Inactive, outside and unavailable captures keep the previous aim and run");
+                Check(f.RecaptureAim(Keys.F8,t=>AimSession.FromPoint(t,new Point(90,80),game.ClientSize)),
+                    "A different start key replaces the point");
+                var next=Field<AimSession>(f,"aim");
+                Check(next!=first && next.Status.Contains("(90, 80)") && next.Updates==7 && !next.Delivered &&
+                    !next.Waiting && engine==Field<Engine>(f,"engine") && engine.FourCount==1 && engine.FourHeld &&
+                    engine.Count==count && engine.Progress(sequence,1050).Value.RemainingMs==70 &&
+                    !game.ReceivedFocus && game.Bounds==home,
+                    "A new point resets only delivery timing and retains the hold, sequence, count and window");
+                Click(run);
+            }
+        }
+        static void TrayRestore()
+        {
+            using(var game=new PrivateGame())
+            using(var f=new MainForm()){
+                Field<Timer>(f,"timer").Stop();
+                game.Show();
+                Application.DoEvents();
+                var target=GameTarget(game);
+                Bind(f,target);
+                var home=game.Bounds;
+                var front=GetForegroundWindow();
+                Click(Field<Button>(f,"run"));
+                Sample(f,1000,false);
+                var engine=Field<Engine>(f,"engine");
+                var recover=typeof(MainForm).GetMethod("RecoverFromTray",Private);
+                var pause=typeof(MainForm).GetMethod("ToggleTrayPause",Private);
+                Click(Field<Button>(f,"parkToggle"));
+                Check(Outside(game) && engine.FourHeld,"Tray restoration setup parks the running game");
+                pause.Invoke(f,new object[]{1100L});
+                int count=engine.Count;
+                recover.Invoke(f,null);
+                recover.Invoke(f,null);
+                Sample(f,1200,true);
+                Sample(f,1300,false);
+                Check(game.Bounds==home && !Outside(game) && !engine.FourHeld && engine.Count==count &&
+                    front==GetForegroundWindow(),"Tray recovery while paused is idempotent and sends no input");
+                int active=game.Activations;
+                pause.Invoke(f,new object[]{1400L});
+                Sample(f,1500,false);
+                Sample(f,2000,false);
+                Check(game.Activations==active+1 && engine.FourHeld && engine.FourCount==2 &&
+                    game.Bounds==home && !game.ReceivedFocus,"Resuming re-arms a restored background target once");
+                ShowWindow(game.Handle,7);
+                Application.DoEvents();
+                recover.Invoke(f,null);
+                Sample(f,2100,false);
+                Check(!IsIconic(game.Handle) && !Outside(game) && engine.Running && front==GetForegroundWindow(),
+                    "Tray restoration detects a fresh native minimize even before the next sample");
+                Click(Field<Button>(f,"run"));
+            }
+        }
         [STAThread] public static int Main()
         {
             try{
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
+                DirectPlayDisplay(GameDisplay.FullScreen);
+                DirectPlayDisplay(GameDisplay.Maximized);
+                RecaptureAim();
+                TrayRestore();
                 Run();
                 WaitForAim();
                 MinimizeWhileAiming();

@@ -32,7 +32,7 @@ $oldVersion = Join-Path $stage 'previous.cs'
 $oldExe = Join-Path $stage 'previous.exe'
 Push-Location -LiteralPath $PSScriptRoot
 try {
-    $sources = @('App.cs','Editor.cs','Engine.cs','Profile.cs','AimSession.cs','WindowSession.cs','ActivityLog.cs')
+    $sources = @('App.cs','Appearance.cs','Editor.cs','Engine.cs','Profile.cs','AimSession.cs','WindowSession.cs','ActivityLog.cs','Tray.cs','StopSchedule.cs')
     $options = @('/nologo','/codepage:65001','/warnaserror+','/optimize+')
     $icon = @('/win32icon:assets\KeyWindow.ico','/resource:assets\KeyWindow.ico,KeyWindow.ico')
     $previous = [IO.File]::ReadAllText($versionPath)
@@ -63,13 +63,13 @@ try {
         throw 'The compiled version does not match Version.cs.'
     }
     if ($Test) {
-        foreach ($name in 'WindowTests','FormTests','CrossProcess','SequenceTests','SessionTests','StartupTests','ReceiverTests','AimScheduleTests','ActivityTests','ParkingTests') {
-            & $compiler @options @icon /target:exe "/out:tests\$name.exe" "/main:KeyWindow.$name" @sources "tests\$name.cs"
+        foreach ($name in 'WindowTests','FormTests','CrossProcess','SequenceTests','SessionTests','StartupTests','ReceiverTests','AimScheduleTests','ActivityTests','ParkingTests','StopScheduleTests','TrayTests') {
+            & $compiler @options @icon /target:exe "/out:tests\$name.exe" "/main:KeyWindow.$name" @sources tests\TestProfiles.cs "tests\$name.cs"
             if ($LASTEXITCODE -ne 0) { throw "Test build failed for $name" }
             & ".\tests\$name.exe"
             if ($LASTEXITCODE -ne 0) { throw "Failed $name" }
         }
-        & $compiler @options /target:exe /out:tests\ProfileTests.exe Profile.cs tests\ProfileTests.cs
+        & $compiler @options /target:exe /out:tests\ProfileTests.exe Profile.cs tests\TestProfiles.cs tests\ProfileTests.cs
         if ($LASTEXITCODE -ne 0) { throw 'Profile test build failed.' }
         if ($ProfilePath) { & '.\tests\ProfileTests.exe' $ProfilePath }
         else { & '.\tests\ProfileTests.exe' }

@@ -1,0 +1,253 @@
+using System;
+using System.Drawing;
+using System.Windows.Forms;
+
+namespace KeyWindow
+{
+    internal sealed partial class MainForm
+    {
+        NotifyIcon trayIcon;
+        Icon unboundIcon;
+        ContextMenuStrip trayMenu;
+        ToolStripMenuItem trayTitle,trayStatus,pauseItem,stopItem,recoverItem,scheduleItem,cancelItem,filesItem;
+        readonly StopSchedule schedule=new StopSchedule();
+        int pendingMinutes;
+        long? startedAt;
+        long nextMenuRefresh;
+        bool trayPaused,choosingTime;
+        internal event Action<string,string> ProblemReported;
+
+        internal void EnableTray()
+        {
+            try{
+                BuildTrayMenu();
+                unboundIcon=StatusIcon(false,true);
+                trayIcon=new NotifyIcon{ContextMenuStrip=trayMenu};
+                trayIcon.MouseDoubleClick+=delegate(object sender,MouseEventArgs e){
+                    if(e.Button==MouseButtons.Left)ShowHelper();
+                };
+                trayIcon.BalloonTipClicked+=delegate{ShowHelper();};
+                UpdateTray();
+                trayIcon.Visible=true;
+            }catch(Exception e){
+                activity.Write("트레이 오류",e.Message);
+                DisposeTray();
+            }
+        }
+        void ShowHelper()
+        {
+            if(!Enabled || Disposing || IsDisposed)return;
+            if(WindowState==FormWindowState.Minimized)WindowState=FormWindowState.Normal;
+            if(!Visible)Show();
+            Activate();
+        }
+        void DisposeTray()
+        {
+            if(trayIcon!=null){
+                trayIcon.Visible=false;
+                trayIcon.Dispose();
+                trayIcon=null;
+            }
+            if(trayMenu!=null){trayMenu.Dispose();trayMenu=null;}
+            if(unboundIcon!=null){unboundIcon.Dispose();unboundIcon=null;}
+        }
+        void NotifyProblem(string title,string message)
+        {
+            if(Disposing || IsDisposed)return;
+            try{
+                if(ProblemReported!=null)ProblemReported(title,message);
+                if(trayIcon!=null && trayIcon.Visible)
+                    trayIcon.ShowBalloonTip(6000,"KeyWindow · "+title,message,ToolTipIcon.Warning);
+            }catch(Exception e){activity.Write("알림 오류",e.Message);}
+        }
+        void BuildTrayMenu()
+        {
+            trayMenu=new ContextMenuStrip{ShowImageMargin=false,Renderer=new RecentMenuRenderer(),Font=Font};
+            trayTitle=new ToolStripMenuItem{Enabled=false,Tag=Ink};
+            trayStatus=new ToolStripMenuItem{Enabled=false};
+            trayMenu.Items.Add(trayTitle);
+            trayMenu.Items.Add(trayStatus);
+            trayMenu.Items.Add(new ToolStripSeparator());
+            trayMenu.Items.Add("헬퍼 열기",null,delegate{ShowHelper();});
+            pauseItem=new ToolStripMenuItem("일시정지",null,delegate{ToggleTrayPause(clock.ElapsedMilliseconds);});
+            stopItem=new ToolStripMenuItem("중지",null,delegate{
+                if(!Active)return;
+                Stop("트레이에서 중지했습니다.","트레이 중지");
+                ResetSample();
+            });
+            recoverItem=new ToolStripMenuItem("게임 창 복구",null,delegate{RecoverFromTray();});
+            trayMenu.Items.Add(pauseItem);
+            trayMenu.Items.Add(stopItem);
+            trayMenu.Items.Add(recoverItem);
+            trayMenu.Items.Add(new ToolStripSeparator());
+            scheduleItem=new ToolStripMenuItem("예약 중지");
+            scheduleItem.DropDown=new ToolStripDropDownMenu{ShowImageMargin=false,Renderer=trayMenu.Renderer};
+            foreach(int minutes in new[]{15,30,60,120}){
+                string text=minutes<60 ? minutes+"분 후" : minutes/60+"시간 후";
+                scheduleItem.DropDownItems.Add(text,null,delegate{ScheduleAfter(minutes,clock.ElapsedMilliseconds);});
+            }
+            scheduleItem.DropDownItems.Add("시각 지정…",null,delegate{ChooseStopTime();});
+            scheduleItem.DropDownItems.Add(new ToolStripSeparator());
+            cancelItem=new ToolStripMenuItem("예약 취소",null,delegate{CancelSchedule();});
+            scheduleItem.DropDownItems.Add(cancelItem);
+            trayMenu.Items.Add(scheduleItem);
+            filesItem=new ToolStripMenuItem("최근 파일");
+            filesItem.DropDown=new ToolStripDropDownMenu{ShowImageMargin=false,Renderer=trayMenu.Renderer};
+            trayMenu.Items.Add(filesItem);
+            trayMenu.Items.Add(new ToolStripSeparator());
+            trayMenu.Items.Add("종료",null,delegate{if(!busy && Enabled)Close();});
+            trayMenu.Opening+=delegate(object sender,System.ComponentModel.CancelEventArgs e){
+                if(busy || !Enabled || Disposing || IsDisposed){e.Cancel=true;return;}
+                FillRecentMenu(filesItem.DropDown);
+                RefreshTrayMenu(clock.ElapsedMilliseconds);
+            };
+        }
+        string TrayState()
+        {
+            if(!Active)return target==null ? "대상 미지정" : target.Demo ? "테스트 준비" : "준비";
+            if(trayPaused)return "전체 일시정지";
+            if(engine.FocusPaused)return "게임 복귀 대기";
+            return state.Text;
+        }
+        string ScheduleText(long now)
+        {
+            return pendingMinutes>0 ? "시작 후 "+pendingMinutes+"분" : schedule.Describe(now,DateTime.Now);
+        }
+        void RefreshTrayMenu(long now)
+        {
+            nextMenuRefresh=now+1000;
+            trayMenu.BackColor=scheduleItem.DropDown.BackColor=Block.Value;
+            trayMenu.ForeColor=scheduleItem.DropDown.ForeColor=Ink.Value;
+            string name=Text.Length>35 ? Text.Substring(0,34)+"…" : Text;
+            trayTitle.Text="KeyWindow "+Application.ProductVersion+"   ·   "+name.Replace("&","&&");
+            trayTitle.ToolTipText=Text;
+            string status=TrayState();
+            if(Active && startedAt.HasValue){
+                long seconds=Math.Max(0,now-startedAt.Value)/1000;
+                status+=string.Format("   ·   {0:00}:{1:00}:{2:00}",seconds/3600,seconds/60%60,seconds%60);
+            }
+            trayStatus.Text=status;
+            trayStatus.Tag=!Active ? Muted : paused ? Amber : Accent;
+            pauseItem.Text=trayPaused ? "재개" : "전체 일시정지";
+            pauseItem.Enabled=stopItem.Enabled=Active;
+            recoverItem.Enabled=target!=null && target.IsGame && !target.Demo && (parking.Parked || target.Minimized);
+            cancelItem.Enabled=schedule.Armed || pendingMinutes!=0;
+            scheduleItem.Text="예약 중지"+(cancelItem.Enabled ? "   ·   "+ScheduleText(now) : "");
+            filesItem.Enabled=!Active && !busy;
+        }
+        void UpdateTray()
+        {
+            if(trayMenu==null)return;
+            try{
+                if(trayMenu.Visible)RefreshTrayMenu(clock.ElapsedMilliseconds);
+                if(trayIcon==null)return;
+                Icon next=Active ? (paused ? pausedIcon : runningIcon) : target==null ? unboundIcon : AppIcon;
+                next=next ?? AppIcon ?? SystemIcons.Application;
+                if(trayIcon.Icon!=next)trayIcon.Icon=next;
+                string text="KeyWindow · "+TrayState()+
+                    (pendingMinutes>0 || schedule.Armed ? " · 예약 중지" : "")+" · "+Text;
+                if(text.Length>63)text=text.Substring(0,62)+"…";
+                if(trayIcon.Text!=text)trayIcon.Text=text;
+            }catch(Exception e){activity.Write("트레이 오류",e.Message);}
+        }
+        void ToggleTrayPause(long now)
+        {
+            if(!Active || busy || CheckScheduledStop(now))return;
+            try{
+                trayPaused=!trayPaused;
+                if(trayPaused){
+                    engine.Tick(now,false,false,true);
+                    if(aim!=null && !parking.Parked){
+                        aim.Restore();
+                        aim.ResetAfterMinimize();
+                    }
+                    paused=true;
+                    activity.Write("일시정지","트레이 전체 일시정지");
+                }else{
+                    // A focus round-trip while paused can invalidate both the game's
+                    // held-key state and the last delivered point.
+                    engine.WindowRestored();
+                    if(aim!=null && !parking.Parked)aim.ResetAfterMinimize();
+                    activity.Write("트레이","전체 일시정지 해제");
+                }
+                // Apply focus and physical pause-key conditions on the next input tick.
+                UpdateView();
+            }catch(Exception e){Fail(e);UpdateView();}
+        }
+        void RecoverFromTray()
+        {
+            if(busy || target==null || !target.IsGame || target.Demo || !target.StillOwned)return;
+            try{
+                // The window may already have been restored since the menu opened.
+                // A restore-only command must never accidentally minimize it.
+                if(target.Minimized)parking.ObserveMinimize(target);
+                if(parking.Parked){
+                    keepVisible=true;
+                    parkingError=null;
+                    RestoreGame("트레이",true);
+                }
+            }catch(Exception e){Fail(e);}
+            UpdateView();
+        }
+        void ScheduleAfter(int minutes,long now)
+        {
+            schedule.Cancel();
+            pendingMinutes=Active ? 0 : minutes;
+            if(Active)schedule.After(now,minutes);
+            activity.Write("예약 중지",ScheduleText(now));
+            UpdateTray();
+        }
+        void ChooseStopTime()
+        {
+            if(busy || choosingTime || !Enabled)return;
+            choosingTime=true;
+            try{
+                ShowHelper();
+                using(var dialog=new StopTimeDialog(DateTime.Now)){
+                    if(dialog.ShowDialog(this)!=DialogResult.OK)return;
+                    pendingMinutes=0;
+                    schedule.At(DateTime.Now,dialog.SelectedTime);
+                    activity.Write("예약 중지",ScheduleText(clock.ElapsedMilliseconds));
+                    UpdateTray();
+                }
+            }finally{choosingTime=false;}
+        }
+        void CancelSchedule()
+        {
+            pendingMinutes=0;
+            schedule.Cancel();
+            activity.Write("예약 중지","예약 취소");
+            UpdateTray();
+        }
+        void RunStarted(long now)
+        {
+            startedAt=now;
+            if(pendingMinutes>0){
+                schedule.After(now,pendingMinutes);
+                pendingMinutes=0;
+                activity.Write("예약 중지",ScheduleText(now));
+            }
+        }
+        void RunEnded()
+        {
+            trayPaused=false;
+            if(!startedAt.HasValue)return;
+            startedAt=null;
+            schedule.Cancel();
+            pendingMinutes=0;
+        }
+        bool CheckScheduledStop(long now)
+        {
+            if(!schedule.Armed || !schedule.Due(now,DateTime.Now))return false;
+            schedule.Cancel();
+            if(!Active){
+                activity.Write("예약 중지","실행 대기 중 예약 만료");
+                UpdateTray();
+                return false;
+            }
+            Stop("예약 시간이 되어 중지했습니다.","예약 중지");
+            ResetSample();
+            return true;
+        }
+    }
+}
