@@ -29,6 +29,7 @@ namespace KeyWindow
             internal int Presses;
             internal int Activations,FourDowns,FourUps,AcceptedFours,AcceptedRepeats;
             internal int AdjustMoves,MoveRequests;
+            internal int AimPoints;
             internal bool ChangeSize;
             internal bool BlockNextMove;
             internal bool MaximizeDuringActivation;
@@ -60,6 +61,7 @@ namespace KeyWindow
             }
             protected override void WndProc(ref Message m)
             {
+                if(m.Msg==0x200 && m.LParam.ToInt64()==((30<<16)|60))AimPoints++;
                 if(m.Msg==0x46){ // WM_WINDOWPOSCHANGING, private window only
                     var pos=(WindowPos)Marshal.PtrToStructure(m.LParam,typeof(WindowPos));
                     if((pos.flags&2)==0)MoveRequests++;
@@ -1100,6 +1102,76 @@ namespace KeyWindow
                 Click(run);
             }
         }
+        static void PointRetries()
+        {
+            var oldDpi=SetThreadDpiAwarenessContext(new IntPtr(-4));
+            try{
+                using(var game=new PrivateGame()){
+                    game.Show();
+                    Application.DoEvents();
+                    var target=GameTarget(game);
+                    var anchor=new Point(60,30);
+                    var home=game.Bounds;
+                    var front=GetForegroundWindow();
+                    var trace=new System.Collections.Generic.List<string>();
+                    var engine=new Engine(target,TestProfiles.WithRules(),(detail,ok)=>trace.Add(detail));
+                    var aim=AimSession.FromPoint(target,anchor,game.ClientSize);
+                    aim.Log=(action,detail)=>trace.Add("["+action+"] "+detail);
+                    var sent=typeof(AimSession).GetField("sent",Private);
+                    var retry=(DeliveryRetry)typeof(AimSession).GetField("pointRetry",Private).GetValue(aim);
+                    int attempts=0;
+                    Action<int> begin=confirmed=>{
+                        var cursor=game.PointToScreen(anchor)+new Size(60+(++attempts)*4,60);
+                        Check((bool)AimCall(aim,"BeginMove",cursor) && (int)sent.GetValue(aim)==confirmed &&
+                            (bool)AimCall(aim,"PositionAt",cursor) && game.PointToScreen(anchor)==cursor,
+                            "Fresh geometry resumes at point "+(confirmed+1)+"/4");
+                    };
+                    Action send=()=>AimCall(aim,"SendPoint",100L,System.Diagnostics.Stopwatch.StartNew(),engine,front);
+                    Action<int> fail=error=>{
+                        AimCall(aim,"PointFailed",1000L,305L,error,engine,front);
+                        // Settling ticks call RestorePixels even though the window is already home.
+                        AimCall(aim,"RestorePixels","활성 창 전환 대기");
+                        Check(!aim.Moving && !aim.Delivered && !aim.Waiting && game.Bounds==home && !retry.Ready(1100),
+                            "Backoff keeps acknowledged points separate from the restored window");
+                    };
+                    try{
+                        begin(0);
+                        send();send();
+                        fail(1460);
+                        begin(2);
+                        fail(0);
+                        begin(2);
+                        send();
+                        fail(1460);
+                        begin(3);
+                        Check(game.AimPoints==3 && !aim.Delivered && aim.Updates==0 && retry.Count==3,
+                            "Repeated failures at 3/4 then 4/4 never replay an acknowledged point");
+                        bool exhausted=false;
+                        try{fail(1460);}
+                        catch(TargetInvocationException e){exhausted=e.InnerException is TransientInputException;}
+                        Check(exhausted && game.Bounds==home && !aim.Delivered,"Exhaustion also restores before recovery");
+                        aim.PrepareRecovery();
+                        begin(3);
+                        send();
+                        Check((int)sent.GetValue(aim)==4 && game.AimPoints==4 && !aim.Delivered &&
+                            trace.Exists(s=>s.Contains("[조준 이동] 3/4")) && trace.Exists(s=>s.Contains("[조준 이동] 4/4")),
+                            "Point retry logs show the resumed step and exactly four acknowledgements");
+                        AimCall(aim,"CompleteMove",engine);
+                        Check(aim.Delivered && aim.Updates==1 && game.Bounds==home && !game.ReceivedFocus,
+                            "Only final restoration counts a retried transfer");
+                        aim.ResetAfterMinimize();
+                        begin(0);send();fail(1460);
+                        aim.ResetAfterMinimize();
+                        begin(0);
+                        Check(retry.Count==0,"A minimize or mode reset cancels the pending point retry");
+                        send();fail(1460);
+                        typeof(AimSession).GetField("resumeFront",Private).SetValue(aim,game.Handle);
+                        begin(0);
+                        Check(GetForegroundWindow()==front && !game.ReceivedFocus,"Changed foreground discards partial progress");
+                    }finally{aim.Restore();}
+                }
+            }finally{SetThreadDpiAwarenessContext(oldDpi);}
+        }
         static void InterruptedAim()
         {
             using(var game=new PrivateGame())
@@ -1118,7 +1190,7 @@ namespace KeyWindow
                 var aim=AimSession.FromPoint(target,new Point(60,30),game.ClientSize);
                 typeof(MainForm).GetField("aim",Private).SetValue(f,aim);
                 typeof(AimSession).GetField("sent",Private).SetValue(aim,2);
-                typeof(AimSession).GetMethod("PointFailed",Private).Invoke(aim,new object[]{1000L,151L,1460,engine});
+                AimCall(aim,"PointFailed",1000L,303L,1460,engine,GetForegroundWindow());
                 var retry=(DeliveryRetry)typeof(AimSession).GetField("pointRetry",Private).GetValue(aim);
                 Sample(f,1100,false);
                 Check(engine.Running && !retry.Ready(1100) && retry.Count==1 && !aim.Delivered && aim.Updates==0 &&
@@ -1248,6 +1320,7 @@ namespace KeyWindow
                 AutomaticRecovery();
                 ResizeDuringRun();
                 DisplayChanges();
+                PointRetries();
                 InterruptedAim();
                 return 0;
             }catch(Exception ex){Console.Error.WriteLine(ex);return 1;}

@@ -53,13 +53,13 @@ namespace KeyWindow
             var retry=new DeliveryRetry();
             long now=1000;
             foreach(int delay in new[]{200,500,1000}){
-                var log=retry.Failed("조준 좌표 2/4",delay==500 ? 0 : 1460,now,151);
-                Check(log.Contains("151ms") && log.Contains(delay+"ms 후") &&
+                var log=retry.Failed("조준 좌표 2/4",delay==500 ? 0 : 1460,now,301);
+                Check(log.Contains("301ms") && log.Contains(delay+"ms 후") &&
                     !retry.Ready(now+delay-1) && retry.Ready(now+delay),"Retry deadline or error log");
                 now+=delay;
             }
             bool exhausted=false;
-            try{retry.Failed("조준 좌표 1/4",1460,now,150);}
+            try{retry.Failed("조준 좌표 1/4",1460,now,300);}
             catch(TransientInputException e){exhausted=e.Message.Contains("3회 소진");}
             Check(exhausted && retry.Count==3,"Fourth failure must request recovery");
             Console.WriteLine("PASS timeouts and unspecified failures retry at 200/500/1000 ms then request recovery");

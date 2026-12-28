@@ -127,7 +127,7 @@ namespace KeyWindow
         [DllImport("user32.dll",SetLastError=true)] static extern bool SetWindowPos(IntPtr window,IntPtr after,int x,int y,int w,int h,uint flags);
         internal static bool TrySendPoint(IntPtr window,Point point,out int error)
         {
-            return Target.TryNotify(window,0x200,IntPtr.Zero,new IntPtr((point.Y<<16)|(point.X&65535)),150,out error);
+            return Target.TryNotify(window,0x200,IntPtr.Zero,new IntPtr((point.Y<<16)|(point.X&65535)),300,out error);
         }
 
         const uint PositionOnly=0x215; // NOSIZE | NOZORDER | NOACTIVATE | NOOWNERZORDER
@@ -480,10 +480,19 @@ namespace KeyWindow
         bool moved;
         internal bool Moving { get { return moved; } }
         int sent;
+        // The temporary move ends before backoff. Keep acknowledged messages
+        // separate from sent, which RestorePixels clears even during settling.
+        int resumeSent;
+        IntPtr resumeFront;
         long nextStep;
         internal bool Waiting { get { return schedule.PauseKeys(moved); } }
         internal bool Delivered { get { return !schedule.Pending && !moved; } }
         internal void ResetAfterMinimize()
+        {
+            resumeSent=0;
+            ResetDelivery();
+        }
+        void ResetDelivery()
         {
             // The original point and the delivery counter belong to the F1 run.
             // Only the timing and completion state of the last transfer are stale.
@@ -716,7 +725,7 @@ namespace KeyWindow
                 CheckWindow();
                 RestorePixels("자동 복구");
                 CheckClientSize("자동 복구 전");
-                ResetAfterMinimize();
+                ResetDelivery();
             }finally{SetThreadDpiAwarenessContext(dpi);}
         }
         void CheckClientSize(string phase)
@@ -750,12 +759,19 @@ namespace KeyWindow
             CheckClientSize("조준 이동 직전");
             Rect current;
             if(!GetWindowRect(game,out current))throw new InvalidOperationException("게임 창 위치를 확인하지 못했습니다.");
-            if(current.Equals(initial) && Origin(game)==origin)return true;
+            if(current.Equals(initial) && Origin(game)==origin){
+                if(resumeSent>0){
+                    if(GetForegroundWindow()==resumeFront)sent=resumeSent;
+                    resumeSent=0;
+                }
+                return true;
+            }
             if(Log!=null)Log("조준 이동 대기","이동 전 위치 변경 · "+CurrentGeometry());
             return false;
         }
         bool Place(Point inset,Size outerSize,bool correction,string method)
         {
+            bool firstMove=!moved;
             Point origin=expectedOrigin-(Size)inset;
             bool resize=!outerSize.IsEmpty;
             uint flags=resize ? PositionOnly&~1u : PositionOnly;
@@ -786,7 +802,7 @@ namespace KeyWindow
             bool positionOK=client==expectedOrigin,sizeOK=size==clientSize;
             offset=new Point(client.X-actual.left,client.Y-actual.top);
             frameSize=AsRectangle(actual).Size;
-            if(Log!=null && (sent==0 || correction || !positionOK || !sizeOK)){
+            if(Log!=null && (firstMove || correction || !positionOK || !sizeOK)){
                 string result=positionOK ? (sizeOK ? "일치" : "크기 불일치") :
                     (sizeOK ? "위치 불일치" : "위치·크기 불일치");
                 Log(action,(sent+1)+"/4 · "+result+" · "+request+" · 실제 창 "+Bounds(actual)+
@@ -854,20 +870,37 @@ namespace KeyWindow
                 "재시도 "+positionRetry.Count+"/3 · "+delay+"ms 후"));
         }
 
-        void PointFailed(long now,long elapsed,int error,Engine engine)
+        void PointFailed(long now,long elapsed,int error,Engine engine,IntPtr front)
         {
             int step=sent+1;
             schedule.Retry();
             if(target.Minimized)return; // Restore the temporary offset when the window returns.
             if(error==0 || error==1460)target.CheckAvailable();
             var restoring=Stopwatch.StartNew();
-            RestorePixels();
+            RestorePixels("조준 좌표 "+step+"/4 응답 실패");
             if(!target.Valid || target.Hidden || target.Hung || !Normal(game) || SizeOf(game)!=clientSize)
                 throw new InvalidOperationException("좌표 전달 실패 · 게임 창 상태 변경 · Win32 "+error);
-            // Discard partial transfers. A retry must sample a fresh cursor position
-            // and pass the foreground and ownership checks again from the start.
+            // Save progress only for a retryable message failure after a safe
+            // restore. Even an exhausted retry can resume if this context survives.
+            if((error==0 || error==1460) && step>1 && front!=IntPtr.Zero && front!=game && front==GetForegroundWindow()){
+                resumeSent=step-1;
+                resumeFront=front;
+            }
             engine.ReportRetry(pointRetry.Failed("조준 좌표 "+step+"/4",error,
                 now+restoring.ElapsedMilliseconds,elapsed));
+        }
+
+        void SendPoint(long now,Stopwatch attempt,Engine engine,IntPtr front)
+        {
+            int error;
+            long started=attempt.ElapsedMilliseconds;
+            if(!TrySendPoint(game,aim,out error)){
+                long elapsed=attempt.ElapsedMilliseconds;
+                PointFailed(now+elapsed,elapsed-started,error,engine,front);
+                return;
+            }
+            sent++;
+            nextStep=now+35;
         }
 
         bool CanContinue(IntPtr front,out Point cursor)
@@ -909,6 +942,8 @@ namespace KeyWindow
 
         internal void Tick(long now,Engine engine)
         {
+            if(resumeSent>0 && (target.Minimized || GetForegroundWindow()!=resumeFront || target.Hidden || !target.Valid))
+                resumeSent=0;
             if(target.Minimized || engine.RecoveryPending)return;
             var dpi=EnterPixels();
             try{
@@ -918,6 +953,7 @@ namespace KeyWindow
                 Point cursor=Point.Empty;
                 bool hasCursor=front!=game && GetCursorPos(out cursor);
                 bool overGame=hasCursor && GetAncestor(WindowFromPoint(cursor),2)==game;
+                if(overGame)resumeSent=0;
                 string block=front==game ? "게임 복귀" : !hasCursor ? "커서 위치 미확인" :
                     overGame ? "커서가 게임 창 위로 이동" : schedule.Pending ? TransferBlock(front,cursor) : null;
                 IntPtr eligible=schedule.Pending && block==null ? front : IntPtr.Zero;
@@ -954,15 +990,7 @@ namespace KeyWindow
                     }
                 }
                 if(!CanContinue(front,out cursor) || !StillAligned(now+attempt.ElapsedMilliseconds,front,cursor,engine))return;
-                int error;
-                long started=attempt.ElapsedMilliseconds;
-                if(!TrySendPoint(game,aim,out error)){
-                    long elapsed=attempt.ElapsedMilliseconds;
-                    PointFailed(now+elapsed,elapsed-started,error,engine);
-                    return;
-                }
-                sent++;
-                nextStep=now+35;
+                SendPoint(now,attempt,engine,front);
             }catch(TransientInputException e){
                 // Keep the temporary origin until the same window can safely be restored.
                 schedule.Retry();
@@ -977,6 +1005,7 @@ namespace KeyWindow
         }
         internal void Restore()
         {
+            resumeSent=0;
             if(!moved)return;
             var dpi=EnterPixels();
             try { RestorePixels(); }
