@@ -105,6 +105,74 @@ namespace KeyWindow
                     "Switching off the final sequence clears the one-shot timer");
             }
         }
+        static void MinimizedTools()
+        {
+            using(var receiver=new ReceiverForm())
+            using(var form=new MainForm()){
+                form.Display(TestProfiles.WithRules(),null);
+                Bind(form,Target.ForTest(receiver.Handle));
+                Call(form,"BuildTrayMenu");
+                var schedule=Get<StopSchedule>(form,"schedule");
+                var menu=Get<ContextMenuStrip>(form,"trayMenu");
+                var diagnostics=menu.Items.OfType<ToolStripMenuItem>().Single(i=>i.Text=="실행 상태 진단");
+                var scheduleItem=Get<ToolStripMenuItem>(form,"scheduleItem");
+                var time=scheduleItem.DropDownItems.OfType<ToolStripMenuItem>().Single(i=>i.Text.StartsWith("시각 지정"));
+                var town=Get<ToolStripMenuItem>(form,"returnItem");
+                var front=Target.GetForegroundWindow();
+                diagnostics.PerformClick();
+                var owned=Get<DiagnosticsForm>(form,"diagnostics");
+                form.WindowState=FormWindowState.Minimized;
+                Tick(form,0);Tick(form,20,Keys.F1);
+                var engine=Get<Engine>(form,"engine");
+                Call(form,"RefreshTrayMenu",30L);
+                Func<bool> minimized=()=>form.WindowState==FormWindowState.Minimized && !form.Visible &&
+                    form.Enabled && Target.GetForegroundWindow()==front;
+                Check(minimized(),"Start with a private minimized helper");
+                diagnostics.PerformClick();
+                var panel=Get<DiagnosticsForm>(form,"diagnostics");
+                diagnostics.PerformClick();
+                Check(owned.IsDisposed && panel==Get<DiagnosticsForm>(form,"diagnostics") &&
+                    panel.Owner==null && panel.Visible && !panel.ContainsFocus && minimized(),
+                    "Repeated diagnostics replace a hidden owned panel without restoring or activating the helper");
+                time.PerformClick();
+                var editor=Get<StopTimeDialog>(form,"scheduleEditor");
+                Call(form,"RefreshTrayMenu",60L);
+                Check(editor.Visible && !editor.Modal && editor.Owner==null && !scheduleItem.Enabled &&
+                    Get<ToolStripMenuItem>(form,"stopItem").Enabled && minimized(),"The time picker opens independently and leaves stop available");
+                int count=engine.Count;
+                Tick(form,100);Tick(form,700);Tick(form,780);
+                Check(engine.Count>count && engine.FourHeld,"The receiver keeps running during tray editing");
+                editor.CancelButton.PerformClick();
+                Check(editor.IsDisposed && !schedule.Armed && minimized(),"Cancelling the time leaves the helper minimized");
+                Call(form,"RefreshTrayMenu",800L);
+                time.PerformClick();
+                editor=Get<StopTimeDialog>(form,"scheduleEditor");
+                editor.AcceptButton.PerformClick();
+                Check(editor.IsDisposed && schedule.Armed && minimized(),"Confirming a local time applies the schedule without restoring the helper");
+                Call(form,"RefreshTrayMenu",900L);
+                town.PerformClick();
+                var key=Get<ReturnKeyDialog>(form,"scheduleEditor");
+                Check(key.Visible && !key.Modal && key.Owner==null && minimized(),"The return-key editor opens independently");
+                key.Controls.OfType<KeyField>().Single().Value=Keys.F9;
+                key.AcceptButton.PerformClick();
+                Check(key.IsDisposed && Get<Keys>(form,"returnKey")==Keys.F9 && minimized(),"The return-key choice survives independent close");
+                Call(form,"RefreshTrayMenu",950L);
+                town.PerformClick();
+                key=Get<ReturnKeyDialog>(form,"scheduleEditor");
+                key.Controls.OfType<KeyField>().Single().Value=Keys.F8;
+                key.Close();
+                Check(Get<TrayEditor>(form,"scheduleEditor")==null && Get<Keys>(form,"returnKey")==Keys.F9 &&
+                    minimized(),"Closing the editor discards unsaved changes and clears the pending editor");
+                Call(form,"RefreshTrayMenu",1000L);
+                time.PerformClick();
+                editor=Get<StopTimeDialog>(form,"scheduleEditor");
+                Tick(form,1010,Keys.F2);
+                Check(!engine.Running && !engine.FourHeld && !schedule.Armed && minimized(),
+                    "F2 stops input without dismissing the independent tray windows");
+                form.Dispose();
+                Check(editor.IsDisposed && panel.IsDisposed,"Closing the helper disposes detached tray windows");
+            }
+        }
         static void Problems()
         {
             using(var r=new ReceiverForm())
@@ -138,6 +206,7 @@ namespace KeyWindow
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
                 Commands();
+                MinimizedTools();
                 Problems();
                 return 0;
             }catch(Exception e){Console.Error.WriteLine(e);return 1;}

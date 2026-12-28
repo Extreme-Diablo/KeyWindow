@@ -2,7 +2,7 @@ using System.Windows.Forms;
 
 namespace KeyWindow
 {
-    internal sealed class ReturnKeyDialog : Surface
+    internal sealed class ReturnKeyDialog : TrayEditor
     {
         internal Keys SelectedKey { get; private set; }
 
@@ -29,11 +29,11 @@ namespace KeyWindow
             var ok=ActionButton(this,"확인",164,170,84,36,delegate{
                 if(send.Checked && !Profile.IsSupported(key.Value))return;
                 SelectedKey=send.Checked ? key.Value : Keys.None;
-                DialogResult=DialogResult.OK;
+                Finish(DialogResult.OK);
             });
             ok.SetColors(Primary,OnColor);
             AcceptButton=ok;
-            CancelButton=ActionButton(this,"취소",256,170,84,36,delegate{DialogResult=DialogResult.Cancel;});
+            CancelButton=ActionButton(this,"취소",256,170,84,36,delegate{Finish(DialogResult.Cancel);});
 
             System.EventHandler update=delegate{
                 bool valid=Profile.IsSupported(key.Value);

@@ -1,5 +1,6 @@
 using System;
 using System.Drawing;
+using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
 namespace KeyWindow
@@ -7,6 +8,7 @@ namespace KeyWindow
     internal sealed partial class MainForm
     {
         DiagnosticsForm diagnostics;
+        [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr window,IntPtr after,int x,int y,int width,int height,uint flags);
         // Retain only the last event of each kind for this instance, even with the panel closed.
         string lastStop,lastInputError,lastRecovery;
         static string DiagnosticEvent(string detail)
@@ -20,15 +22,26 @@ namespace KeyWindow
         void OpenDiagnostics()
         {
             if(busy || !Enabled || Disposing || IsDisposed)return;
-            if(WindowState==FormWindowState.Minimized)ShowHelper();
+            bool detached=WindowState==FormWindowState.Minimized;
+            // Windows hides owned windows on minimize. Reopen a hidden panel
+            // independently instead of restoring its owner.
+            if(detached && diagnostics!=null && diagnostics.Owner!=null){
+                diagnostics.Dispose();
+                diagnostics=null;
+            }
             if(diagnostics==null || diagnostics.IsDisposed){
                 diagnostics=new DiagnosticsForm(this,UpdateDiagnostics);
                 diagnostics.FormClosed+=delegate{diagnostics=null;};
-                diagnostics.Show(this);
+                if(detached)diagnostics.Show();
+                else diagnostics.Show(this);
             }else{
                 UpdateDiagnostics(diagnostics);
-                diagnostics.Activate();
+                if(detached)SetWindowPos(diagnostics.Handle,IntPtr.Zero,0,0,0,0,0x213); // Raise without activation.
+                else diagnostics.Activate();
             }
+            // Log one snapshot on request, not the periodic refresh.
+            if(diagnostics!=null)activity.Write("실행 상태 진단",diagnostics.Status.Text+" · "+diagnostics.WindowName.Text+
+                " · "+diagnostics.Response.Text+" · "+diagnostics.Aim.Text+" · "+diagnostics.Schedule.Text);
         }
         void UpdateDiagnostics(DiagnosticsForm view)
         {
@@ -66,7 +79,8 @@ namespace KeyWindow
             if(engine.ForegroundOnly)return "직접 조준";
             if(aim==null)return "좌표 미지정";
             string phase=target.Minimized ? "복구 대기" : trayPaused ? "일시정지" :
-                target.Foreground ? "직접 조준" : aim.Delivered ? "전달 완료" : "전달 대기";
+                engine.WaitingForWindow ? engine.WaitStatus : target.Foreground ? "직접 조준" :
+                aim.Delivered ? "전달 완료" : "전달 대기";
             return phase+"  ·  "+aim.Status;
         }
     }
@@ -82,13 +96,17 @@ namespace KeyWindow
             Text="실행 상태 진단 · KeyWindow "+Application.ProductVersion;
             ShowInTaskbar=false;
             MinimizeBox=false;
-            Rectangle work=Screen.FromControl(owner).WorkingArea;
+            bool detached=owner.WindowState==FormWindowState.Minimized;
+            Rectangle work=(detached ? Screen.FromPoint(Cursor.Position) : Screen.FromControl(owner)).WorkingArea;
             FitScreen(580,446,work);
-            StartPosition=FormStartPosition.Manual;
-            int x=owner.Right+8;
-            if(x+Width>work.Right)x=owner.Left-Width-8;
-            if(x<work.Left)x=owner.Left+(owner.Width-Width)/2;
-            Location=WindowSession.Fit(new Point(x,owner.Top),Size,work);
+            if(detached)PositionNearTray();
+            else{
+                StartPosition=FormStartPosition.Manual;
+                int x=owner.Right+8;
+                if(x+Width>work.Right)x=owner.Left-Width-8;
+                if(x<work.Left)x=owner.Left+(owner.Width-Width)/2;
+                Location=WindowSession.Fit(new Point(x,owner.Top),Size,work);
+            }
             Status=Caption(this,"",18,10,322,34,Ink,17,true);
             ProfileName=Caption(this,"",342,10,220,34,Muted);
             ProfileName.TextAlign=ContentAlignment.MiddleRight;

@@ -278,10 +278,13 @@ namespace KeyWindow
             return GetAsyncKeyState(1)<0 || GetAsyncKeyState(2)<0 || GetAsyncKeyState(4)<0 ||
                 GetAsyncKeyState(5)<0 || GetAsyncKeyState(6)<0;
         }
-        bool Behind(IntPtr front,Point cursor)
+        string TransferBlock(IntPtr front,Point cursor)
         {
-            return front!=IntPtr.Zero && front!=game && GetForegroundWindow()==front &&
-                GetAncestor(WindowFromPoint(cursor),2)==front && Above(front,game) && !MouseDown();
+            if(front==IntPtr.Zero)return "전경 창 미확인";
+            if(front==game || GetForegroundWindow()!=front)return "전경 창 변경";
+            if(GetAncestor(WindowFromPoint(cursor),2)!=front)return "커서가 활성 창을 벗어남";
+            if(!Above(front,game))return "창 순서 변경";
+            return MouseDown() ? "마우스 버튼 누름" : null;
         }
         Rect initial;
         Rectangle initialClient,initialWork;
@@ -625,7 +628,7 @@ namespace KeyWindow
             var dpi=EnterPixels();
             try{
                 CheckWindow();
-                RestorePixels();
+                RestorePixels("자동 복구");
                 CheckClientSize("자동 복구 전");
                 ResetAfterMinimize();
             }finally{SetThreadDpiAwarenessContext(dpi);}
@@ -758,9 +761,10 @@ namespace KeyWindow
 
         bool CanContinue(IntPtr front,out Point cursor)
         {
-            if(GetCursorPos(out cursor) && Behind(front,cursor))return true;
+            string reason=GetCursorPos(out cursor) ? TransferBlock(front,cursor) : "커서 위치 미확인";
+            if(reason==null)return true;
             schedule.Retry();
-            RestorePixels();
+            RestorePixels(reason);
             return false;
         }
         bool StillAligned(long now,IntPtr front,Point cursor,Engine engine)
@@ -797,9 +801,11 @@ namespace KeyWindow
                 Point cursor=Point.Empty;
                 bool hasCursor=front!=game && GetCursorPos(out cursor);
                 bool overGame=hasCursor && GetAncestor(WindowFromPoint(cursor),2)==game;
-                IntPtr eligible=hasCursor && !overGame && schedule.Pending && Behind(front,cursor) ? front : IntPtr.Zero;
+                string block=front==game ? "게임 복귀" : !hasCursor ? "커서 위치 미확인" :
+                    overGame ? "커서가 게임 창 위로 이동" : schedule.Pending ? TransferBlock(front,cursor) : null;
+                IntPtr eligible=schedule.Pending && block==null ? front : IntPtr.Zero;
                 if(!schedule.CanTransfer(now,front==game,overGame,eligible)){
-                    RestorePixels();
+                    RestorePixels(block ?? "활성 창 전환 대기");
                     return;
                 }
                 if(now<nextStep || !pointRetry.Ready(now) || target.Minimized)return;
@@ -863,8 +869,9 @@ namespace KeyWindow
         {
             return target.StillOwned && !target.Hidden && !target.Minimized && !target.Hung && !IsZoomed(game);
         }
-        void RestorePixels()
+        void RestorePixels(string interrupted=null)
         {
+            int delivered=sent;
             sent=0;
             nextStep=0;
             if(!moved)return;
@@ -876,7 +883,8 @@ namespace KeyWindow
             if(!RestoreClient(game,CanRestoreAim,initial,desired,initialWork,Log))
                 throw new InvalidOperationException("창 위치 복구 실패 · 원래 창 "+Bounds(initial)+" · "+CurrentGeometry());
             moved=false;
-            if(Log!=null)Log("조준 복원","원래 창 "+Bounds(initial)+" · "+CurrentGeometry("복원 창"));
+            if(Log!=null)Log("조준 복원",(interrupted==null ? "" : "전달 중단 · "+interrupted+" · ")+
+                "전달 "+delivered+"/4 · 원래 창 "+Bounds(initial)+" · "+CurrentGeometry("복원 창"));
         }
     }
 }

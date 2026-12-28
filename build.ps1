@@ -32,8 +32,8 @@ $oldVersion = Join-Path $stage 'previous.cs'
 $oldExe = Join-Path $stage 'previous.exe'
 Push-Location -LiteralPath $PSScriptRoot
 try {
-    $sources = @('App.cs','Appearance.cs','Editor.cs','Engine.cs','Profile.cs','AimSession.cs','WindowSession.cs','ActivityLog.cs','Tray.cs','StopSchedule.cs','ParkingRecovery.cs','Diagnostics.cs','ScheduledReturn.cs','ReturnKeyDialog.cs')
-    $options = @('/nologo','/codepage:65001','/warnaserror+','/optimize+')
+    $sources = @('App.cs','Appearance.cs','Editor.cs','Engine.cs','Profile.cs','AimSession.cs','WindowSession.cs','ActivityLog.cs','Tray.cs','StopSchedule.cs','ParkingRecovery.cs','Diagnostics.cs','ScheduledReturn.cs','ReturnKeyDialog.cs','UpdateCheck.cs')
+    $options = @('/nologo','/codepage:65001','/warnaserror+','/optimize+','/reference:System.Net.Http.dll')
     $icon = @('/win32icon:assets\KeyWindow.ico','/resource:assets\KeyWindow.ico,KeyWindow.ico')
     $previous = [IO.File]::ReadAllText($versionPath)
     if ($previous -notmatch 'const string Number = "(\d+\.\d+\.\d+)";') { throw 'Missing version in Version.cs' }
@@ -63,7 +63,7 @@ try {
         throw 'The compiled version does not match Version.cs.'
     }
     if ($Test) {
-        foreach ($name in 'WindowTests','FormTests','CrossProcess','SequenceTests','SessionTests','StartupTests','ReceiverTests','AimScheduleTests','ActivityTests','ParkingTests','StopScheduleTests','TrayTests','RecoveryTests','DiagnosticsTests','ReturnKeyDialogTests','ScheduledReturnTests') {
+        foreach ($name in 'WindowTests','FormTests','CrossProcess','SequenceTests','SessionTests','StartupTests','ReceiverTests','AimScheduleTests','ActivityTests','ParkingTests','StopScheduleTests','TrayTests','RecoveryTests','DiagnosticsTests','ReturnKeyDialogTests','ScheduledReturnTests','UpdateTests') {
             & $compiler @options @icon /target:exe "/out:tests\$name.exe" "/main:KeyWindow.$name" @sources $stagedVersion tests\TestProfiles.cs "tests\$name.cs"
             if ($LASTEXITCODE -ne 0) { throw "Test build failed for $name" }
             & ".\tests\$name.exe"

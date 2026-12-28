@@ -4,17 +4,32 @@ using System.Windows.Forms;
 
 namespace KeyWindow
 {
+    // A tray editor opened while the helper is minimized has no visible owner.
+    // It can take keyboard focus once the user clicks a field.
+    internal abstract class TrayEditor : Surface
+    {
+        protected override bool ShowWithoutActivation { get { return !Modal; } }
+        protected void Finish(DialogResult result)
+        {
+            DialogResult=result;
+            if(Visible && !Modal)Close();
+        }
+    }
+
     internal sealed partial class MainForm
     {
         NotifyIcon trayIcon;
         Icon unboundIcon;
         ContextMenuStrip trayMenu;
         ToolStripMenuItem trayTitle,trayStatus,pauseItem,stopItem,recoverItem,scheduleItem,cancelItem,filesItem;
+        ToolStripMenuItem updateItem;
         readonly StopSchedule schedule=new StopSchedule();
         int pendingMinutes;
         long? startedAt;
         long nextMenuRefresh;
-        bool trayPaused,choosingTime;
+        bool trayPaused;
+        TrayEditor scheduleEditor;
+        bool choosingTime { get { return scheduleEditor!=null; } }
         internal event Action<string,string> ProblemReported;
 
         internal void EnableTray()
@@ -43,6 +58,7 @@ namespace KeyWindow
         }
         void DisposeTray()
         {
+            if(scheduleEditor!=null){scheduleEditor.Dispose();scheduleEditor=null;}
             if(diagnostics!=null){diagnostics.Dispose();diagnostics=null;}
             if(trayIcon!=null){
                 trayIcon.Visible=false;
@@ -51,6 +67,15 @@ namespace KeyWindow
             }
             if(trayMenu!=null){trayMenu.Dispose();trayMenu=null;}
             if(unboundIcon!=null){unboundIcon.Dispose();unboundIcon=null;}
+        }
+        internal override void RefreshTheme()
+        {
+            base.RefreshTheme();
+            if(diagnostics!=null && diagnostics.Owner==null)diagnostics.RefreshTheme();
+            if(scheduleEditor!=null && !scheduleEditor.Modal)scheduleEditor.RefreshTheme();
+            if(updateResult==null)return;
+            try{updateResult.RefreshTheme();}
+            catch(Exception e){UpdateFailure("결과창 스타일 변경",e);}
         }
         void NotifyProblem(string title,string message)
         {
@@ -100,6 +125,11 @@ namespace KeyWindow
             filesItem.DropDown=new ToolStripDropDownMenu{ShowImageMargin=false,Renderer=trayMenu.Renderer};
             trayMenu.Items.Add(filesItem);
             trayMenu.Items.Add(new ToolStripSeparator());
+            updateItem=new ToolStripMenuItem("업데이트 확인",null,delegate{
+                if(!Enabled)return;
+                CheckForUpdates(true);
+            });
+            trayMenu.Items.Add(updateItem);
             trayMenu.Items.Add("종료",null,delegate{if(!busy && Enabled)Close();});
             trayMenu.Opening+=delegate(object sender,System.ComponentModel.CancelEventArgs e){
                 if(busy || !Enabled || Disposing || IsDisposed){e.Cancel=true;return;}
@@ -110,6 +140,7 @@ namespace KeyWindow
         string TrayState()
         {
             if(Returning)return "귀환 키 전송 중";
+            if(!valid)return "설정 확인";
             if(!Active)return target==null ? "대상 미지정" : target.Demo ? "테스트 준비" : "준비";
             if(trayPaused)return "전체 일시정지";
             if(engine.WaitingForWindow)return engine.WaitStatus;
@@ -144,7 +175,9 @@ namespace KeyWindow
             scheduleItem.Text="예약 중지"+(cancelItem.Enabled ? "   ·   "+ScheduleText(now) : "");
             RefreshReturnKeyMenu();
             filesItem.Enabled=!Active && !busy && !Returning;
-            scheduleItem.Enabled=!Returning;
+            updateItem.Text=updateQuery!=null ? "업데이트 확인 중…" : pendingUpdate!=null ? "업데이트 확인 결과" : "업데이트 확인";
+            updateItem.Enabled=!busy && updateQuery==null;
+            scheduleItem.Enabled=!Returning && !choosingTime;
         }
         void UpdateTray()
         {
@@ -178,7 +211,7 @@ namespace KeyWindow
                     // A focus round-trip while paused can invalidate both the game's
                     // held-key state and the last delivered point.
                     if(!engine.RecoveryPending){
-                        engine.WindowRestored();
+                        engine.WindowRestored("트레이 일시정지 해제");
                         if(aim!=null && !parking.Parked)aim.ResetAfterMinimize();
                     }
                     activity.Write("트레이","전체 일시정지 해제");
@@ -212,18 +245,36 @@ namespace KeyWindow
         }
         void ChooseStopTime()
         {
-            if(busy || choosingTime || !Enabled)return;
-            choosingTime=true;
+            EditSchedule(()=>new StopTimeDialog(DateTime.Now),dialog=>{
+                pendingMinutes=0;
+                schedule.At(DateTime.Now,dialog.SelectedTime);
+                activity.Write("예약 중지",ScheduleText(clock.ElapsedMilliseconds));
+                UpdateTray();
+            });
+        }
+        void EditSchedule<T>(Func<T> create,Action<T> apply) where T:TrayEditor
+        {
+            if(Returning || busy || choosingTime || !Enabled || Disposing || IsDisposed)return;
+            var dialog=create();
+            scheduleEditor=dialog;
+            if(WindowState!=FormWindowState.Minimized){
+                try{
+                    using(dialog)if(dialog.ShowDialog(this)==DialogResult.OK)apply(dialog);
+                }finally{scheduleEditor=null;}
+                return;
+            }
             try{
-                ShowHelper();
-                using(var dialog=new StopTimeDialog(DateTime.Now)){
-                    if(dialog.ShowDialog(this)!=DialogResult.OK)return;
-                    pendingMinutes=0;
-                    schedule.At(DateTime.Now,dialog.SelectedTime);
-                    activity.Write("예약 중지",ScheduleText(clock.ElapsedMilliseconds));
-                    UpdateTray();
-                }
-            }finally{choosingTime=false;}
+                dialog.PositionNearTray();
+                dialog.FormClosed+=delegate{
+                    scheduleEditor=null;
+                    if(!Disposing && !IsDisposed && dialog.DialogResult==DialogResult.OK)apply(dialog);
+                };
+                dialog.Show();
+            }catch{
+                scheduleEditor=null;
+                dialog.Dispose();
+                throw;
+            }
         }
         void CancelSchedule()
         {
@@ -246,6 +297,7 @@ namespace KeyWindow
             trayPaused=false;
             if(!startedAt.HasValue)return;
             startedAt=null;
+            if(schedule.Armed)activity.Write("예약 중지","실행 종료로 예약 취소 · 귀환 생략");
             schedule.Cancel();
             pendingMinutes=0;
         }

@@ -363,6 +363,15 @@ namespace KeyWindow
                 Sample(f,2800,false);
                 Check(aim.Delivered && !engine.RestorePending && engine.FourHeld && game.Activations==before+1,
                     "Only the restored window receives a fresh activation before rearming the hold");
+                Check(Field<string>(f,"lastRecovery").Contains("최소화 해제"),"A native restore records the correct synchronization source");
+                var pause=typeof(MainForm).GetMethod("ToggleTrayPause",Private);
+                pause.Invoke(f,new object[]{2900L});
+                pause.Invoke(f,new object[]{3100L});
+                schedule.Delivered();
+                Sample(f,3300,false);
+                Sample(f,3600,false);
+                Check(Field<string>(f,"lastRecovery").Contains("트레이 일시정지 해제"),
+                    "Resuming from the tray does not report an unrelated native restore");
                 Click(run);
             }
         }
@@ -472,7 +481,9 @@ namespace KeyWindow
                 Sample(f,1400,false);
                 if(automatic)
                     Check((native ? IsIconic(game.Handle) : Outside(game)) && toggle.Text=="복구",
-                        "Automatic background transition first uses "+method);
+                        "Automatic background transition first uses "+method+" · running="+engine.Running+
+                        " · switching="+(GetForegroundWindow()==IntPtr.Zero)+" · button="+toggle.Text+
+                        " · status="+Field<Label>(f,"meter").Text);
                 else
                     Check(!Outside(game) && game.Bounds==home && engine.Running && mode.Enabled && toggle.Text=="최소화",
                         "A focus change alone leaves the running game visible with "+method);
@@ -807,6 +818,10 @@ namespace KeyWindow
                     int count=engine.Count;
                     int activations=game.Activations;
                     string title=game.Text;
+                    var waits=new System.Collections.Generic.List<string>();
+                    engine.LogRecoveryWait=waits.Add;
+                    var trace=new System.Collections.Generic.List<string>();
+                    aim.Log=(action,detail)=>trace.Add(action+" · "+detail);
                     game.Text="temporarily unavailable";
                     Sample(form,300,false);
                     Sample(form,2300,false);
@@ -815,26 +830,32 @@ namespace KeyWindow
                         progress.Paused && progress.RemainingMs==600 && game.Bounds!=home &&
                         Field<Label>(form,"meter").Text.Contains("자동 복구 대기"),
                         "A title change mid-aim suspends the same run, preserving its sequence and restore point");
+                    Sample(form,4300,false);
+                    Check(waits.Count==1 && waits[0].Contains("창 제목 불일치"),
+                        "Repeated recovery checks do not log the same waiting reason again");
                     game.Text=title;
                     var pause=typeof(MainForm).GetMethod("ToggleTrayPause",Private);
-                    pause.Invoke(form,new object[]{2400L});
+                    pause.Invoke(form,new object[]{4400L});
                     Sample(form,6000,false);
                     Check(engine.RecoveryPending && game.Activations==activations && engine.Count==count,
                         "Tray pause prevents automatic recovery after the game responds");
-                    pause.Invoke(form,new object[]{6100L});
-                    Sample(form,6200,false);
+                    pause.Invoke(form,new object[]{6200L});
+                    Sample(form,6300,false);
                     Check(!engine.WaitingForWindow && game.Bounds==home && !aim.Delivered && aim.Updates==0 &&
                         !aim.Waiting && game.Activations==activations+1 && !game.ReceivedFocus && engine.Count==count &&
                         Field<string>(form,"lastRecovery").Contains("자동 복구 완료"),
                         "Automatic recovery verifies restoration and reactivates once before issuing new input");
-                    engine.Tick(6300,false);
+                    Check(trace.Exists(entry=>entry.Contains("전달 중단 · 자동 복구") && entry.Contains("전달 2/4")) &&
+                        Field<string>(form,"lastRecovery").Contains("6000ms 경과 · 확인 3회"),
+                        "An interrupted transfer records progress and successful recovery reports elapsed time and checks");
+                    engine.Tick(6400,false);
                     Application.DoEvents();
                     Check(engine==Field<Engine>(form,"engine") && engine.FourHeld && game.AcceptedFours==2 &&
-                        engine.Progress(seq,6300).Value.RemainingMs==600 && engine.PressCount(Keys.A)==1,
+                        engine.Progress(seq,6400).Value.RemainingMs==600 && engine.PressCount(Keys.A)==1,
                         "Recovery resumes the hold and remaining wait without replaying a completed step");
 
                     game.Hide();
-                    Sample(form,6400,false);
+                    Sample(form,6500,false);
                     Check(engine.RecoveryPending && !engine.FourHeld,"A hidden game pauses without sending fresh input");
                     Click(run);
                     game.Show();

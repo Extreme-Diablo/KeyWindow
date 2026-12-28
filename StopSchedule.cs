@@ -55,7 +55,7 @@ namespace KeyWindow
         }
     }
 
-    internal sealed class StopTimeDialog : Surface
+    internal sealed class StopTimeDialog : TrayEditor
     {
         readonly Choice hour,minute;
         internal TimeSpan SelectedTime { get { return new TimeSpan(hour.SelectedIndex,minute.SelectedIndex,0); } }
@@ -76,10 +76,10 @@ namespace KeyWindow
             hour.SelectedIndex=suggested.Hour;
             minute.SelectedIndex=suggested.Minute;
             Caption(this,"현재 시각과 같거나 이르면 내일 중지합니다.",16,80,282,26,Muted,13);
-            var ok=ActionButton(this,"예약",122,121,84,36,delegate{DialogResult=DialogResult.OK;});
+            var ok=ActionButton(this,"예약",122,121,84,36,delegate{Finish(DialogResult.OK);});
             ok.SetColors(Primary,OnColor);
             AcceptButton=ok;
-            CancelButton=ActionButton(this,"취소",214,121,84,36,delegate{DialogResult=DialogResult.Cancel;});
+            CancelButton=ActionButton(this,"취소",214,121,84,36,delegate{Finish(DialogResult.Cancel);});
         }
         static string[] Numbers(int count)
         {

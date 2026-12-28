@@ -72,6 +72,12 @@ namespace KeyWindow
         // Scale only the helper's design coordinates. Game coordinates stay in physical pixels.
         const float LayoutScale=0.90f;
         internal static int Px(int size){return (int)Math.Round(size*LayoutScale);}
+        internal void PositionNearTray()
+        {
+            var area=Screen.FromPoint(Cursor.Position).WorkingArea;
+            StartPosition=FormStartPosition.Manual;
+            Location=WindowSession.Fit(new Point(area.Right-Width-12,area.Bottom-Height-12),Size,area);
+        }
         internal static Rectangle Box(int x,int y,int w,int h)
         {
             return Rectangle.FromLTRB(Px(x),Px(y),Px(x+w),Px(y+h));
@@ -626,7 +632,10 @@ namespace KeyWindow
                 var loaded=Profile.Read(file);
                 Display(loaded,file,previous==null || previous.RecentFiles==null);
                 activity.Write(action,Path.GetFileName(file));
-                if(!string.IsNullOrEmpty(loaded.ImportWarning))SetNote(loaded.ImportWarning,true);
+                if(!string.IsNullOrEmpty(loaded.ImportWarning)){
+                    activity.Write("설정 경고",loaded.ImportWarning);
+                    SetNote(loaded.ImportWarning,true);
+                }
             }
             catch(Exception e){
                 activity.Write("오류",action+" 실패 · "+Path.GetFileName(file)+" · "+e.Message);
@@ -655,6 +664,8 @@ namespace KeyWindow
         {
             if(disposing){
                 Microsoft.Win32.SystemEvents.SessionSwitch-=SessionChanged;
+                CancelUpdateCheck();
+                CloseUpdateResult();
                 if(Returning)FinishReturn("헬퍼 종료",false);
                 DisposeTray();
                 timer.Dispose();tip.Dispose();recentMenu.Dispose();
@@ -835,9 +846,11 @@ namespace KeyWindow
             for(int i=0;i<steps.Length;i++)RefreshPreview(i);
             try{
                 profile=ReadEditor();
+                if(!valid)activity.Write("설정 확인","입력 오류 해소");
                 valid=true;invalid=null;
                 SetNote("설정을 적용했습니다. 종료 키는 지정한 게임 창이나 테스트 창이 활성 상태일 때만 작동합니다.",false);
             }catch(InvalidDataException e){
+                if(valid || invalid!=e.Message)activity.Write("설정 확인",e.Message);
                 valid=false;invalid=e.Message;
                 SetNote(invalid,true);
             }
@@ -1158,8 +1171,9 @@ namespace KeyWindow
         {
             if(busy || Returning || target==null)return false;
             if(!valid)return RejectStart(invalid);
-            if(!target.Valid || target.Hidden || (target.Minimized && !parking.Parked) || target.Hung)
-                return RejectStart("대상 창 상태를 확인하고 다시 시작하세요.");
+            string issue=!target.Valid ? "창 연결 또는 제목 변경" : target.Hidden ? "창 숨김" :
+                target.Minimized && !parking.Parked ? "실제 최소화" : target.Hung ? "응답 없음" : null;
+            if(issue!=null)return RejectStart("대상 창 상태를 확인하고 다시 시작하세요. · "+issue);
             if(!target.Demo && OriginalRunning()){
                 return RejectStart("기존 INPUT을 종료한 뒤 다시 시작하세요.");
             }
@@ -1187,7 +1201,17 @@ namespace KeyWindow
                 activity.Write("입력 복구",detail+" · "+TargetInfo());
                 if(recovered)RecordRecovery(detail);
                 else RecordInputError(detail);
-            },focus){ReadAim=()=>aim,GameSize=parking.SavedSize};
+            },focus){ReadAim=()=>aim,GameSize=parking.SavedSize,
+                LogRecoveryWait=detail=>activity.Write("입력 복구",detail+" · "+TargetInfo())};
+        }
+        string RunInfo()
+        {
+            var size=engine.GameSize;
+            return TargetInfo()+" · "+Text+" · "+(target.Demo ? "테스트" : DisplayName)+
+                (engine.ForegroundOnly ? " · 직접 플레이" : "")+
+                (size.IsEmpty ? "" : " · 게임 영역 "+size.Width+"×"+size.Height)+
+                " · 자동 최소화 "+(engine.ForegroundOnly || target.Demo ? "미적용" : autoPark.Checked ? parkMode.Text : "끄기")+
+                (aim==null ? (engine.UsesMouse && !engine.ForegroundOnly && !target.Demo ? " · 마우스 좌표 미지정" : "") : " · "+aim.Status);
         }
         bool RefreshDisplay(long now)
         {
@@ -1250,9 +1274,7 @@ namespace KeyWindow
                 engine.Start(now,aim!=null && aim.Waiting);
                 if(starting)RunStarted(now);
                 paused=engine.FocusPaused || engine.WaitingForWindow;
-                activity.Write("시작",(fromKey ? KeyName(startKey) : "반복 시작 버튼")+" · "+TargetInfo()+
-                    " · "+Text+(engine.ForegroundOnly ? " · "+DisplayName+" · 직접 플레이" : "")+
-                    (aim==null ? "" : " · "+aim.Status));
+                activity.Write("시작",(fromKey ? KeyName(startKey) : "반복 시작 버튼")+" · "+RunInfo());
                 if(engine.FocusPaused)activity.Write("일시정지","게임 활성화 대기");
                 UpdateView();
                 return true;
@@ -1294,7 +1316,8 @@ namespace KeyWindow
                 if(parking.Parked)throw;
                 if(Active)engine.CheckGameSize();
                 keepVisible=true;
-                activity.Write("오류",parkMode.Text+" · "+e.Message+" · "+TargetInfo());
+                activity.Write("최소화 보류",(automatic ? "자동" : "수동")+" · "+parkMode.Text+" · "+e.Message+
+                    (Active ? " · 입력 유지" : "")+" · "+TargetInfo());
                 parkingError=e.Message;
             }
         }
@@ -1326,7 +1349,6 @@ namespace KeyWindow
         }
         void FinishRun()
         {
-            RunEnded();
             var session=aim;
             aim=null;
             parkingError=null;
@@ -1334,6 +1356,7 @@ namespace KeyWindow
             Exception releaseError=null;
             try { if(Active)engine.Stop(); }
             catch(Exception e){releaseError=e;}
+            RunEnded();
             try {
                 RestoreGame("중지");
                 if(session!=null)session.Restore();
@@ -1346,7 +1369,7 @@ namespace KeyWindow
         }
         bool Stop(string message,string reason=null)
         {
-            if(Returning)FinishReturn("귀환 키 전송 취소",false);
+            if(Returning)FinishReturn("귀환 취소 요청"+(reason==null ? "" : " · "+reason),false);
             if (Active || aim!=null || parking.Parked)
             {
                 try {
@@ -1466,10 +1489,11 @@ namespace KeyWindow
             if(target==null || parking.RecoveryPending)CheckGameConnection(now);
             if(busy || target==null){
                 if(!Active)CheckScheduledStop(now);
-                return;
+            }else{
+                SampleControls(target.Foreground,Held,now);
+                if(taskbarRefreshAt!=0 && now>=taskbarRefreshAt)UpdateTaskbar(true);
             }
-            SampleControls(target.Foreground,Held,now);
-            if(taskbarRefreshAt!=0 && now>=taskbarRefreshAt)UpdateTaskbar(true);
+            if(updateQuery!=null || pendingUpdate!=null)PollUpdate(ContainsFocus,ShowUpdate);
         }
         internal void SampleControls(bool foreground,Func<Keys,bool> held,long now)
         {
@@ -1589,8 +1613,7 @@ namespace KeyWindow
                     bool enabled=engine.IsSequenceRunning(seq);
                     if(idle){
                         RunStarted(now);
-                        activity.Write("시작","연속 키 단독 실행 · "+TargetInfo()+" · "+Text+
-                            (engine.ForegroundOnly ? " · "+DisplayName+" · 직접 플레이" : ""));
+                        activity.Write("시작","연속 키 단독 실행 · "+RunInfo());
                     }
                     activity.Write("연속 키",KeyName(seq.Trigger)+(enabled ? " 시작" : " 해제"));
                     if(!Active){
@@ -1614,8 +1637,8 @@ namespace KeyWindow
                     refresh|=waitingForWindow!=engine.WaitingForWindow || recovering!=engine.RecoveryPending ||
                         (aim!=null && positionStatus!=aim.PositionStatus);
                     if(restoring && Active && !engine.RestorePending){
-                        string detail=target.Foreground ? "게임 활성" : "비활성 입력용 활성 알림 전달";
-                        RecordRecovery("최소화 해제 · "+detail);
+                        string detail=engine.RestoreReason+" · "+(target.Foreground ? "게임 활성" : "비활성 입력용 활성 알림 전달");
+                        RecordRecovery(detail);
                         activity.Write("복구 후 입력",detail);
                     }
                     if(pauseChanged)activity.Write(paused ? "일시정지" : "재개",
@@ -1657,6 +1680,7 @@ namespace KeyWindow
                 try {
                     using(var main=new MainForm(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"KeyWindow.state"),Target.FindRunningGame)){
                         main.EnableTray();
+                        main.Shown+=delegate{main.CheckForUpdates(false);};
                         Application.Run(main);
                     }
                 }

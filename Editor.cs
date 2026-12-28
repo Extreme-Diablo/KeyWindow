@@ -13,6 +13,7 @@ namespace KeyWindow
     {
         Keys value;
         bool armed,hover;
+        internal bool Armed { get { return armed; } }
         ToolTip helpTip;
         internal event EventHandler Edited;
         internal Func<Keys,bool> AcceptKey;

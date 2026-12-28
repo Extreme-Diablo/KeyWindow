@@ -226,6 +226,18 @@ namespace KeyWindow
         }
         static void TestSkips()
         {
+            foreach(bool sent in new[]{false,true})
+            using(var g=new Game())
+            using(var m=new MainForm()){
+                Start(m,g);
+                Tick(m,Due);
+                if(sent)Tick(m,Due+350);
+                Call(m,"Stop","manual","트레이 중지");
+                Tick(m,Due+1000);
+                Check(Get<string>(m,"lastStop").Contains(sent ? "누름 전송 후 해제 완료" : "미전송") &&
+                    g.Downs.Count(key=>key==Keys.T)==(sent ? 1 : 0) && g.Ups.Count(key=>key==Keys.T)==(sent ? 1 : 0),
+                    "The stop record distinguishes cancellation before and after return DOWN, sent="+sent);
+            }
             using(var g=new Game())
             using(var m=new MainForm()){
                 Start(m,g);

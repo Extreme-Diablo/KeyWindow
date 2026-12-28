@@ -105,7 +105,7 @@ namespace KeyWindow
             Dark=dark;
             RefreshTheme();
         }
-        void RefreshTheme()
+        internal virtual void RefreshTheme()
         {
             BackColor=Back.Value;
             ForeColor=Ink.Value;

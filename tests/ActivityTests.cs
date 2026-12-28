@@ -307,6 +307,8 @@ namespace KeyWindow
                 lines.Any(s=>s.Contains("[연속 키]") && s.Contains("해제")),"Sequence start and release recorded");
             Check(lines.Any(s=>s.Contains("[설정 저장]")) && lines.Any(s=>s.Contains("[설정 복원]")),
                 "Profile save and restore logged");
+            Check(lines.Any(s=>s.Contains("[시작]") && s.Contains("자동 최소화 미적용")),
+                "Start log describes the automatic minimize policy");
             Check(!Regex.IsMatch(entries.ToString(),@"누름\s*\d+회|\b[1234E]\s+\d+회"),
                 "No repeated key counters in the log");
         }
@@ -322,7 +324,15 @@ namespace KeyWindow
                 if(blocked)File.WriteAllText(log,"blocked");
                 Run(state,ini,log,reason);
                 if(blocked)Check(File.ReadAllText(log)=="blocked","Unavailable log directory does not disrupt key release or shutdown");
-                else CheckLog(log,reason);
+                else{
+                    CheckLog(log,reason);
+                    var shared=new ActivityLog(state);
+                    System.Threading.Tasks.Parallel.For(0,40,i=>shared.Write("동시 기록",i.ToString()));
+                    var entries=Directory.GetFiles(log,"*.log").SelectMany(file=>File.ReadAllLines(file))
+                        .Where(line=>line.Contains("[동시 기록]")).ToArray();
+                    Check(entries.Length==40 && entries.Select(line=>line.Substring(line.LastIndexOf(' ')+1)).Distinct().Count()==40,
+                        "Overlapping worker and UI writes preserve every complete log line");
+                }
             }
             finally
             {

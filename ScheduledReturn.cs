@@ -25,17 +25,11 @@ namespace KeyWindow
         void AddReturnKeyMenu()
         {
             returnItem=new ToolStripMenuItem("",null,delegate{
-                if(Returning || busy || choosingTime || !Enabled)return;
-                choosingTime=true;
-                try{
-                    ShowHelper();
-                    using(var dialog=new ReturnKeyDialog(returnKey)){
-                        if(dialog.ShowDialog(this)!=DialogResult.OK)return;
-                        returnKey=dialog.SelectedKey;
-                        RefreshReturnKeyMenu();
-                        activity.Write("귀환 키 설정",returnKey==Keys.None ? "끄기" : KeyName(returnKey));
-                    }
-                }finally{choosingTime=false;}
+                EditSchedule(()=>new ReturnKeyDialog(returnKey),dialog=>{
+                    returnKey=dialog.SelectedKey;
+                    RefreshReturnKeyMenu();
+                    activity.Write("귀환 키 설정",returnKey==Keys.None ? "끄기" : KeyName(returnKey));
+                });
             });
             scheduleItem.DropDownItems.Add(returnItem);
             RefreshReturnKeyMenu();
@@ -53,11 +47,15 @@ namespace KeyWindow
             var size=engine.GameSize;
             bool direct=engine.ForegroundOnly;
             if(!Stop("예약 시간이 되어 중지했습니다.","예약 중지"))return;
-            if(returnKey==Keys.None || game==null || !game.IsGame || game.Demo)return;
+            if(returnKey==Keys.None || game==null || !game.IsGame || game.Demo){
+                activity.Write("예약 중지","귀환 생략 · "+(returnKey==Keys.None ? "귀환 키 끄기" : "게임 미지정 또는 테스트"));
+                return;
+            }
 
             // Let Windows finish restoring the game and processing queued key-ups.
             // Do not wait for a later session or try to cast more than once.
             pendingReturn=new ReturnRequest{Game=game,Aim=savedAim,GameSize=size,Key=returnKey,Direct=direct,Next=now+350,Expires=now+2000};
+            activity.Write("예약 중지","귀환 키 "+KeyName(returnKey)+" 전송 대기 · "+TargetInfo());
             if(direct && (!game.Foreground || game.Minimized)){
                 FinishReturn("전체 화면이나 최대화 상태에서 게임이 비활성이라 귀환 키를 보내지 않았습니다.",true);
                 return;
@@ -76,8 +74,9 @@ namespace KeyWindow
             try{
                 long tickStarted=clock.ElapsedMilliseconds;
                 var game=r.Game;
-                if(now>r.Expires || target!=game || !game.Valid || game.Hidden || game.Hung)
-                    throw new InvalidOperationException("게임 창 상태를 확인할 수 없어 귀환 키를 보내지 않았습니다.");
+                string issue=now>r.Expires ? "전송 대기 시간 초과" : target!=game ? "대상 창 변경" :
+                    !game.Valid ? "게임 창 연결 또는 제목 변경" : game.Hidden ? "게임 창 숨김" : game.Hung ? "게임 창 응답 없음" : null;
+                if(issue!=null)throw new InvalidOperationException(issue);
                 if(game.Minimized || game.Switching){
                     r.Next=now+100;
                     return;
@@ -104,15 +103,20 @@ namespace KeyWindow
         {
             var r=pendingReturn;
             pendingReturn=null;
+            string key="귀환 키 "+KeyName(r.Key);
+            string detail;
             try{
-                if(r.Down)r.Game.Post(r.Key,false);
-            }catch(Exception e){reason="귀환 키 해제 실패 · "+e.Message;error=true;}
+                if(r.Down){
+                    r.Game.Post(r.Key,false);
+                    detail=reason==null ? key+" 1회 전송 · 게임에서 귀환 여부를 확인하세요." :
+                        key+" 누름 전송 후 해제 완료 · "+reason;
+                }else detail=key+" 미전송 · "+reason;
+            }catch(Exception e){detail=key+" 누름 전송 후 해제 실패 · "+e.Message;error=true;}
             if(r.Activated && !r.Game.EndBackground()){
-                reason=(reason==null ? "귀환 키 전송 후" : reason)+" · 비활성 알림 실패";
+                detail+=" · 비활성 알림 실패";
                 error=true;
             }
             ResetSample();
-            string detail=reason ?? "귀환 키 "+KeyName(r.Key)+" 1회 전송 · 게임에서 귀환 여부를 확인하세요.";
             activity.Write(error ? "귀환 키 오류" : "예약 중지",detail);
             if(Disposing || IsDisposed)return;
             if(error){
