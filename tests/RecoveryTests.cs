@@ -13,6 +13,7 @@ namespace KeyWindow
     {
         [DllImport("user32.dll")] static extern IntPtr MonitorFromWindow(IntPtr hwnd,uint flags);
         [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr hwnd,int command);
+        [DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
         const BindingFlags Private=BindingFlags.Instance|BindingFlags.NonPublic;
         static string processName,state,file;
         static readonly List<string> events=new List<string>();
@@ -20,6 +21,14 @@ namespace KeyWindow
         sealed class PrivateGame : Form
         {
             internal bool ActivatedByHelper;
+            [StructLayout(LayoutKind.Sequential)]
+            struct Rect { public int left,top,right,bottom; }
+            Size extraFrame;
+            internal void WidenFrame()
+            {
+                extraFrame=new Size(16,12);
+                Size+=extraFrame;
+            }
             internal PrivateGame()
             {
                 Text="KeyWindow private recovery test";
@@ -42,6 +51,16 @@ namespace KeyWindow
             {
                 if(m.Msg==7 || m.Msg==0x100 || m.Msg==0x101)ActivatedByHelper=true;
                 base.WndProc(ref m);
+                if(m.Msg==0x83 && !extraFrame.IsEmpty){
+                    // The mixed-DPI log showed a 2px left and 7px top inset change.
+                    // Keep the client size intact while enlarging the frame on all sides.
+                    var client=(Rect)Marshal.PtrToStructure(m.LParam,typeof(Rect));
+                    client.left+=2;
+                    client.top+=7;
+                    client.right-=extraFrame.Width-2;
+                    client.bottom-=extraFrame.Height-7;
+                    Marshal.StructureToPtr(client,m.LParam,false);
+                }
             }
         }
 
@@ -74,6 +93,46 @@ namespace KeyWindow
             if(!parking.Parked || !Outside(game) || !File.Exists(file))throw new Exception("Could not park private window");
             return parking;
         }
+        static void FitHome()
+        {
+            var left=new Rectangle(-1920,-480,1600,900);
+            var saved=new Rectangle(-1200,-360,640,360);
+            Check(AimSession.FitHome(saved,left,36)==saved &&
+                AimSession.FitHome(new Rectangle(-1200,-455,640,360),left,36)==new Rectangle(-1200,-444,640,360) &&
+                AimSession.FitHome(new Rectangle(-2200,-360,640,360),left,36)==new Rectangle(-1920,-360,640,360),
+                "Negative monitor coordinates move only as far as needed to expose the caption and client");
+            var work=new Rectangle(100,60,1280,720);
+            Check(AimSession.FitHome(new Rectangle(1100,650,640,360),work,40)==new Rectangle(740,420,640,360) &&
+                AimSession.FitHome(new Rectangle(-1200,-360,1280,680),work,40)==new Rectangle(100,100,1280,680),
+                "A smaller display fits the right and bottom edges and reserves exactly the caption height");
+            Check(AimSession.FitHome(new Rectangle(300,240,1440,360),work,40)==new Rectangle(100,240,1440,360) &&
+                AimSession.FitHome(new Rectangle(300,240,640,681),work,40)==new Rectangle(300,100,640,681) &&
+                AimSession.FitHome(new Rectangle(300,240,1920,1080),work,40)==new Rectangle(100,100,1920,1080),
+                "A client exceeding either or both axes keeps its size and aligns only the overflowing axes");
+        }
+        static void ChangedFrame()
+        {
+            var previous=SetThreadDpiAwarenessContext(new IntPtr(-4));
+            try{
+                using(var game=new PrivateGame()){
+                    game.Show();
+                    Application.DoEvents();
+                    var home=game.RectangleToScreen(game.ClientRectangle);
+                    var original=game.Size;
+                    var parking=MoveAway(game);
+                    game.WidenFrame();
+                    var widened=game.Size;
+                    events.Clear();
+                    Check(Outside(game) && widened!=original && game.ClientSize==home.Size,
+                        "The parked private window changes frame dimensions without changing its client size");
+                    parking.Restore();
+                    Check(!parking.Parked && !Outside(game) && game.Size==widened &&
+                        game.RectangleToScreen(game.ClientRectangle)==home && events.Contains("창 복원 보정") &&
+                        !game.ActivatedByHelper && !File.Exists(file),
+                        "Restore preserves the client origin and size despite a new frame, without focus or input");
+                }
+            }finally{SetThreadDpiAwarenessContext(previous);}
+        }
         static void Run()
         {
             using(var game=new PrivateGame()){
@@ -89,6 +148,27 @@ namespace KeyWindow
                 parking=MoveAway(game);
                 parking.Restore();
                 Check(home==game.Bounds && !File.Exists(file),"Normal restoration removes only the completed move");
+
+                bool shifted=false,declined=false;
+                EventHandler shift=delegate{
+                    if(shifted || !Outside(game))return;
+                    shifted=true;
+                    game.Left+=12;
+                };
+                game.LocationChanged+=shift;
+                try{parking.Minimize(PrivateTarget(game),false);}
+                catch(InvalidOperationException e){declined=e.Message.Contains("복구 기록");}
+                finally{game.LocationChanged-=shift;}
+                Check(shifted && declined && !parking.Parked && home==game.Bounds && !File.Exists(file),
+                    "An unexpected off-screen position is restored before it can invalidate crash recovery");
+
+                MoveAway(game);
+                var legacy=File.ReadAllText(file).Split(' ');
+                legacy[0]="KeyWindowParking/1";
+                File.WriteAllText(file,string.Join(" ",legacy,0,10));
+                Open();
+                Check(!File.Exists(file) && !Outside(game) && game.Bounds==home,
+                    "A previous-version recovery record can still restore the matching game");
 
                 // Simulate another helper process by dropping the original parking state.
                 MoveAway(game);
@@ -178,6 +258,8 @@ namespace KeyWindow
                 state=Path.Combine(dir,"KeyWindow.state");
                 file=Path.ChangeExtension(state,".recovery");
                 using(var process=Process.GetCurrentProcess())processName=process.ProcessName;
+                FitHome();
+                ChangedFrame();
                 Run();
                 return 0;
             }catch(Exception e){Console.Error.WriteLine(e);return 1;}

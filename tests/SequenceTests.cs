@@ -19,11 +19,19 @@ namespace KeyWindow
             bool unexpected;
             internal Receiver()
             {
-                CreateHandle(new CreateParams { Style=unchecked((int)0x80000000), ExStyle=0x08000080 });
+                CreateHandle(new CreateParams { Style=unchecked((int)0x80000000), ExStyle=0x08000080, Width=320, Height=200 });
             }
             protected override void WndProc(ref Message m)
             {
                 if (m.Msg==7 || (m.Msg==6 && (m.WParam.ToInt64()&65535)!=0)) unexpected=true;
+                if (m.Msg==0x204 || m.Msg==0x205)
+                {
+                    bool press=m.Msg==0x204;
+                    if (!(press ? down.Add(Keys.RButton) : down.Remove(Keys.RButton))) unexpected=true;
+                    events.Add(press ? "RMB+" : "RMB-");
+                    m.Result=IntPtr.Zero;
+                    return;
+                }
                 if (m.Msg==0x100 || m.Msg==0x101)
                 {
                     Keys key=(Keys)m.WParam.ToInt32();
@@ -318,6 +326,67 @@ namespace KeyWindow
             }
             Console.WriteLine("PASS pause and aim wait release keys, preserve remaining time and defer starts");
         }
+        static void MissingForeground()
+        {
+            using(var r=new Receiver()){
+                var p=Settings();
+                p.Rules.RemoveAll(rule=>rule.Key!=Keys.D4);
+                p.Rules.Add(new KeyRule{Key=Keys.RButton,Hold=true,Pause=false});
+                var reports=new List<string>();
+                IntPtr front=r.Handle;
+                var e=new Engine(Target.ForTest(r.Handle),p,
+                    (text,recovered)=>reports.Add((recovered ? "+" : "-")+text),readForeground:()=>front);
+                e.Start(0);
+                front=IntPtr.Zero;
+                e.Tick(10,false);
+                front=r.Handle;
+                e.Tick(100,false);
+                r.Expect("D4+ RMB+");
+                Check(!e.ForegroundPending && reports.Count==0,"Brief switch released holds or generated a warning");
+
+                var seq=Pair(Keys.F5,Keys.A,100,Keys.B,100);
+                e.StartSequence(seq,100);
+                e.Tick(100,false);
+                e.Tick(120,false);
+                r.Expect("A+ A-");
+                front=IntPtr.Zero;
+                e.Tick(150,false);
+                e.Tick(649,false);
+                r.Expect("");
+                Check(!e.ForegroundPending && e.FourHeld && reports.Count==0,"Early foreground timeout");
+                e.Tick(650,false);
+                r.Expect("D4- RMB-");
+                r.AllUp();
+                e.Tick(1000,false);
+                e.Tick(2100,false);
+                r.Expect("");
+                var progress=e.Progress(seq,2100).Value;
+                Check(e.Running && e.ForegroundPending && progress.Paused && progress.RemainingMs==70 &&
+                    reports.Count==1 && reports[0].StartsWith("-") && reports[0].Contains("500ms"),
+                    "Foreground wait stopped input permanently, changed the sequence or repeated its warning");
+                front=r.Handle;
+                e.Tick(2200,false);
+                e.Tick(2269,false);
+                r.Expect("D4+ RMB+");
+                Check(!e.ForegroundPending && reports.Count==2 && reports[1].StartsWith("+") && reports[1].Contains("2050ms"),
+                    "Missing or repeated foreground recovery report");
+                e.Tick(2270,false);
+                r.Expect("B+");
+                front=IntPtr.Zero;
+                e.Tick(2275,false);
+                e.Tick(2775,false);
+                r.Expect("B- D4- RMB-");
+                r.AllUp();
+                Check(e.ForegroundPending && reports.Count==3,"A new foreground gap did not start a fresh wait");
+                r.Dispose();
+                bool rejected=false;
+                try { e.Tick(2800,false); }
+                catch(InvalidOperationException){rejected=true;}
+                Check(rejected && !e.Running && !e.ForegroundPending && reports.Count==3,
+                    "A destroyed target was retained or falsely reported as recovered");
+            }
+            Console.WriteLine("PASS missing foreground releases holds once, preserves sequence wait, resumes and detects target loss");
+        }
         static void ExtendedKeys()
         {
             using (var r=new Receiver())
@@ -382,6 +451,7 @@ namespace KeyWindow
                     SharedRules();
                     Concurrent();
                     Suspend();
+                    MissingForeground();
                     ExtendedKeys();
                     LateAndClosed();
                     control.Expect("");

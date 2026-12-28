@@ -1187,7 +1187,26 @@ namespace KeyWindow
                 activity.Write("입력 복구",detail+" · "+TargetInfo());
                 if(recovered)RecordRecovery(detail);
                 else RecordInputError(detail);
-            },focus){ReadAim=()=>aim};
+            },focus){ReadAim=()=>aim,GameSize=parking.SavedSize};
+        }
+        bool RefreshDisplay(long now)
+        {
+            if(!Active || !target.IsGame || target.Demo || target.Minimized ||
+                target.Hidden || target.Hung || !target.Valid || (aim!=null && aim.Moving))return false;
+            var current=AimSession.DetectDisplay(target);
+            if(parking.Parked && (current!=GameDisplay.Windowed || parking.WorkAreaChanged)){
+                RestoreGame("화면 구성 변경");
+                current=AimSession.DetectDisplay(target);
+                keepVisible=true;
+                UpdateView();
+            }
+            if(current==runDisplay)return false;
+            string before=DisplayName;
+            engine.ChangeDisplay(current!=GameDisplay.Windowed,now);
+            runDisplay=current;
+            if(aim!=null)aim.ResetAfterMinimize();
+            activity.Write("화면 모드 변경",before+" → "+DisplayName+" · 게임 영역 크기 유지");
+            return true;
         }
         internal bool RecaptureAim(Keys startKey,Func<Target,AimSession> capture)
         {
@@ -1205,6 +1224,12 @@ namespace KeyWindow
             activity.Write("조준 재지정",KeyName(startKey)+" · "+aim.Status);
             return true;
         }
+        AimSession CaptureAim(Target game)
+        {
+            var session=AimSession.Capture(game);
+            if(session!=null)session.Log=activity.Write;
+            return session;
+        }
         bool StartRun(Keys startKey,long now)
         {
             if((Active && !engine.SequenceOnly) || !CanStart())return false;
@@ -1217,14 +1242,14 @@ namespace KeyWindow
                 bool capture=fromKey && target.IsGame && display==GameDisplay.Windowed;
                 // A mouse sequence may already own an in-flight transfer. Keep
                 // its original window position until that transfer is restored.
-                if(capture && !AimSession.Recapture(target,ref aim,AimSession.Capture))
+                if(capture && !AimSession.Recapture(target,ref aim,CaptureAim))
                     return RejectStart("일반 창 안에 커서를 두고 시작 키를 누르세요. 좌표 없이 실행하려면 ‘반복 시작’을 누르세요.");
                 if(!capture)aim=null;
                 bool starting=!Active;
                 if(starting)engine=CreateEngine(display);
                 engine.Start(now,aim!=null && aim.Waiting);
                 if(starting)RunStarted(now);
-                paused=engine.FocusPaused;
+                paused=engine.FocusPaused || engine.WaitingForWindow;
                 activity.Write("시작",(fromKey ? KeyName(startKey) : "반복 시작 버튼")+" · "+TargetInfo()+
                     " · "+Text+(engine.ForegroundOnly ? " · "+DisplayName+" · 직접 플레이" : "")+
                     (aim==null ? "" : " · "+aim.Status));
@@ -1240,6 +1265,7 @@ namespace KeyWindow
             bool native=parking.Native;
             parking.Restore();
             if(aim!=null)aim.Restore();
+            if(Active)engine.CheckGameSize();
             if(native && Active){
                 if(aim!=null)aim.ResetAfterMinimize();
                 engine.WindowRestored();
@@ -1265,6 +1291,8 @@ namespace KeyWindow
                     activity.Write("게임 창 최소화",(automatic ? "자동" : "수동")+" · "+parking.Method+" · "+TargetInfo());
                 }
             }catch(Exception e){
+                if(parking.Parked)throw;
+                if(Active)engine.CheckGameSize();
                 keepVisible=true;
                 activity.Write("오류",parkMode.Text+" · "+e.Message+" · "+TargetInfo());
                 parkingError=e.Message;
@@ -1376,14 +1404,17 @@ namespace KeyWindow
             if(Active && engine.ForegroundOnly)
                 label+=" · "+DisplayName+(engine.FocusPaused ? " · 게임 복귀 대기" : " · 직접 플레이");
             if(Active && trayPaused)label+=" · 트레이에서 재개";
-            if(Active && aim!=null)label+=" · "+aim.Status;
+            else if(Active && engine.WaitingForWindow)label+=" · "+engine.WaitStatus;
+            if(Active && !engine.ForegroundOnly && aim!=null)label+=" · "+aim.Status;
             if(Active && target.IsGame && !engine.ForegroundOnly && aim==null && engine.UsesMouse)
                 label+=" · 백그라운드 클릭은 게임에서 시작 키로 좌표 지정";
             bool error=parkingError!=null || (!Active && noticeError);
             meter.SetTone(error ? Amber : Muted);
             string text=parkingError ?? (error ? notice : label);
-            if(!error && Active && aim!=null && TextRenderer.MeasureText(text,meter.Font).Width>meter.Width)
-                text=mode+" · "+aim.Status;
+            if(!error && Active && !engine.ForegroundOnly && aim!=null && TextRenderer.MeasureText(text,meter.Font).Width>meter.Width){
+                string phase=trayPaused ? "트레이에서 재개" : engine.WaitingForWindow ? engine.WaitStatus : mode;
+                text=phase+" · "+aim.Status;
+            }
             meter.Text=text;
             string hint=parkingError ?? (Active || string.IsNullOrEmpty(notice) ? label : notice);
             if(tip.GetToolTip(meter)!=hint)tip.SetToolTip(meter,hint);
@@ -1445,6 +1476,9 @@ namespace KeyWindow
             if(Returning){TickReturn(now);return;}
             if(busy || target==null)return;
             try{
+                // Validate even after delivery, before a scheduled return, a new
+                // capture, or a restore could replace the evidence of a resize.
+                if(Active && (aim==null || !aim.Moving))engine.CheckGameSize();
                 if(CheckScheduledStop(now))return;
                 if(target.Demo && savedGame!=null && !savedGame.StillOwned){
                     savedGame=null;
@@ -1484,7 +1518,7 @@ namespace KeyWindow
                 if(!valid)return;
                 bool sameContext=sampled && previousForeground==foreground;
                 bool focusChanged=sampled && !sameContext;
-                bool refresh=!sameContext;
+                bool refresh=RefreshDisplay(now) || !sameContext;
                 Keys startKey=Keys.None,stopKey=Keys.None;
                 var down=new HashSet<Keys>();
                 // On focus return, remember held keys without treating them as new presses.
@@ -1524,13 +1558,16 @@ namespace KeyWindow
                     // Refresh both buttons even when the run and target are unchanged.
                     QueueTaskbarRefresh();
                 }
-                if(startKey!=Keys.None && stopKey==Keys.None && !pause && !trayPaused && Active && !engine.SequenceOnly)refresh|=RecaptureAim(startKey,AimSession.Capture);
+                bool waitingForWindow=Active && engine.WaitingForWindow;
+                bool recovering=Active && engine.RecoveryPending;
+                if(waitingForWindow)startKey=Keys.None;
+                if(startKey!=Keys.None && stopKey==Keys.None && !pause && !trayPaused && Active && !engine.SequenceOnly)refresh|=RecaptureAim(startKey,CaptureAim);
                 if(startKey!=Keys.None && !pause && !trayPaused && (!Active || engine.SequenceOnly) && !StartRun(startKey,now))return;
                 if(target==null)return;
                 foreach(var seq in profile.Sequences){
                     if(trayPaused || seq.Type!=0)continue;
                     if(!sameContext || !down.Contains(seq.Trigger) || last.Contains(seq.Trigger))continue;
-                    if(pause && (!Active || !engine.IsSequenceRunning(seq)))continue;
+                    if((pause || waitingForWindow) && (!Active || !engine.IsSequenceRunning(seq)))continue;
                     if(target.IsGame && !target.Foreground)break;
                     bool idle=!Active;
                     if(idle){
@@ -1541,7 +1578,7 @@ namespace KeyWindow
                     // Capture only the first mouse sequence and preserve an existing F1 point.
                     if(aim==null && target.IsGame && !engine.ForegroundOnly && !engine.IsSequenceRunning(seq)
                         && seq.Steps.Exists(step=>Profile.IsMouse(step.Key))){
-                        aim=AimSession.Capture(target);
+                        aim=CaptureAim(target);
                         if(aim==null){
                             RejectStart("게임 화면 안에 커서를 두고 마우스 연속 키를 시작하세요.");
                             continue;
@@ -1567,23 +1604,30 @@ namespace KeyWindow
                     bool wasFocusPaused=engine.FocusPaused;
                     bool restoring=engine.RestorePending;
                     int updates=aim==null ? 0 : aim.Updates;
-                    if(!trayPaused && aim!=null && !parking.Parked)aim.Tick(now,engine);
-                    engine.Tick(now,pause,aim!=null && !parking.Parked && aim.Waiting,trayPaused);
-                    bool pauseChanged=paused!=(trayPaused || pause || engine.FocusPaused);
-                    paused=trayPaused || pause || engine.FocusPaused;
+                    string positionStatus=aim==null ? "" : aim.PositionStatus;
+                    bool useAim=aim!=null && !parking.Parked && !engine.ForegroundOnly;
+                    if(!trayPaused && useAim)aim.Tick(now,engine);
+                    engine.Tick(now,pause,useAim && aim.Waiting,trayPaused);
+                    bool nextPause=trayPaused || pause || engine.FocusPaused || engine.WaitingForWindow;
+                    bool pauseChanged=paused!=nextPause;
+                    paused=nextPause;
+                    refresh|=waitingForWindow!=engine.WaitingForWindow || recovering!=engine.RecoveryPending ||
+                        (aim!=null && positionStatus!=aim.PositionStatus);
                     if(restoring && Active && !engine.RestorePending){
                         string detail=target.Foreground ? "게임 활성" : "비활성 입력용 활성 알림 전달";
                         RecordRecovery("최소화 해제 · "+detail);
                         activity.Write("복구 후 입력",detail);
                     }
                     if(pauseChanged)activity.Write(paused ? "일시정지" : "재개",
-                        engine.FocusPaused ? "게임 창 비활성" : paused ? "잠시 멈춤 키" : wasFocusPaused ? "게임 창 복귀" : "일시정지 해제");
+                        engine.WaitingForWindow ? engine.WaitStatus : engine.FocusPaused ? "게임 창 비활성" :
+                        paused ? "잠시 멈춤 키" : recovering ? "자동 복구 완료" : waitingForWindow ? "활성 창 확인 완료" :
+                        wasFocusPaused ? "게임 창 복귀" : "일시정지 해제");
                     if(aim!=null && aim.Updates!=updates){
                         activity.Write("조준",aim.Status+" · 창 위치 복원 완료");
                         QueueTaskbarRefresh();
                         refresh=true;
                     }
-                    if(!trayPaused && !foreground && Active && !engine.ForegroundOnly && autoPark.Checked && !keepVisible && !parking.Parked &&
+                    if(!trayPaused && !foreground && Active && !engine.ForegroundOnly && !engine.WaitingForWindow && autoPark.Checked && !keepVisible && !parking.Parked &&
                         target.IsGame && !target.Switching && (aim==null || aim.Delivered)){
                         ParkGame(true);
                         refresh=true;

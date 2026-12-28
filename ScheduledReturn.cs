@@ -14,6 +14,7 @@ namespace KeyWindow
         {
             internal Target Game;
             internal AimSession Aim;
+            internal System.Drawing.Size GameSize;
             internal Keys Key;
             internal bool Direct,Down,Activated;
             internal long Next,Expires;
@@ -49,13 +50,14 @@ namespace KeyWindow
         {
             var game=target;
             var savedAim=aim;
+            var size=engine.GameSize;
             bool direct=engine.ForegroundOnly;
             if(!Stop("예약 시간이 되어 중지했습니다.","예약 중지"))return;
             if(returnKey==Keys.None || game==null || !game.IsGame || game.Demo)return;
 
             // Let Windows finish restoring the game and processing queued key-ups.
             // Do not wait for a later session or try to cast more than once.
-            pendingReturn=new ReturnRequest{Game=game,Aim=savedAim,Key=returnKey,Direct=direct,Next=now+350,Expires=now+2000};
+            pendingReturn=new ReturnRequest{Game=game,Aim=savedAim,GameSize=size,Key=returnKey,Direct=direct,Next=now+350,Expires=now+2000};
             if(direct && (!game.Foreground || game.Minimized)){
                 FinishReturn("전체 화면이나 최대화 상태에서 게임이 비활성이라 귀환 키를 보내지 않았습니다.",true);
                 return;
@@ -81,7 +83,8 @@ namespace KeyWindow
                     return;
                 }
                 if(!game.Foreground){
-                    if(r.Direct)throw new InvalidOperationException("게임이 비활성 상태여서 귀환 키를 보내지 않았습니다.");
+                    if(r.Direct || AimSession.DetectDisplay(game)!=GameDisplay.Windowed)
+                        throw new InvalidOperationException("게임이 비활성 상태여서 귀환 키를 보내지 않았습니다.");
                     int? error;
                     r.Activated=game.BeginBackground(out error);
                     if(!r.Activated && !game.Foreground)
@@ -89,6 +92,7 @@ namespace KeyWindow
                 }
                 if(!game.Valid || game.Minimized || game.Hidden || (r.Direct && !game.Foreground))
                     throw new InvalidOperationException("게임 창이 변경되어 귀환 키를 보내지 않았습니다.");
+                AimSession.VerifyClient(game,r.GameSize);
                 if(!game.Post(r.Key,true,r.Aim))
                     throw new InvalidOperationException("클릭할 게임 좌표가 없어 귀환 버튼을 보내지 않았습니다.");
                 r.Down=true;

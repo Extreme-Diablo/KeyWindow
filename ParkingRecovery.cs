@@ -1,5 +1,6 @@
 using System;
 using System.Diagnostics;
+using System.Drawing;
 using System.Globalization;
 using System.IO;
 using System.Runtime.InteropServices;
@@ -59,8 +60,9 @@ namespace KeyWindow
                         start=process.StartTime.ToFileTimeUtc();
                     }
                     string record=string.Format(CultureInfo.InvariantCulture,
-                        "KeyWindowParking/1 {0} {1} {2} {3} {4} {5} {6} {7} {8}",
-                        pid,start,target.Window.ToInt64(),tid,home.left,home.top,home.right,home.bottom,parkedY);
+                        "KeyWindowParking/2 {0} {1} {2} {3} {4} {5} {6} {7} {8} {9} {10} {11} {12} {13} {14}",
+                        pid,start,target.Window.ToInt64(),tid,home.left,home.top,home.right,home.bottom,parkedY,
+                        homeClient.Left-home.left,homeClient.Top-home.top,homeWork.Left,homeWork.Top,homeWork.Width,homeWork.Height);
                     File.WriteAllText(temp,record,new UTF8Encoding(false));
                     File.Move(temp,recoveryFile);
                     ownsRecord=true;
@@ -100,12 +102,15 @@ namespace KeyWindow
                 internal IntPtr Window;
                 internal long Started;
                 internal Rect Home;
+                internal Rectangle Work;
+                internal Size Offset;
                 internal int ParkedY;
                 internal static SavedMove Read(string file)
                 {
                     if(new FileInfo(file).Length>512)return null;
                     string[] parts=File.ReadAllText(file).Split(' ');
-                    if(parts.Length!=10 || parts[0]!="KeyWindowParking/1")return null;
+                    bool legacy=parts.Length==10 && parts[0]=="KeyWindowParking/1";
+                    if(!legacy && (parts.Length!=16 || parts[0]!="KeyWindowParking/2"))return null;
                     long[] v=new long[parts.Length];
                     for(int i=1;i<parts.Length;i++)
                         if(!long.TryParse(parts[i],NumberStyles.AllowLeadingSign,CultureInfo.InvariantCulture,out v[i]) ||
@@ -113,9 +118,16 @@ namespace KeyWindow
                     if(v[1]<=0 || v[1]>int.MaxValue || v[2]<=0 || v[3]<=0 || v[3]>uint.MaxValue ||
                         v[4]<=0 || v[4]>uint.MaxValue || v[7]<=v[5] || v[8]<=v[6] ||
                         v[7]-v[5]>65536 || v[8]-v[6]>65536)return null;
-                    return new SavedMove{Pid=(uint)v[1],Started=v[2],Window=new IntPtr(unchecked((int)v[3])),
+                    var move=new SavedMove{Pid=(uint)v[1],Started=v[2],Window=new IntPtr(unchecked((int)v[3])),
                         Tid=(uint)v[4],Home=new Rect{left=(int)v[5],top=(int)v[6],right=(int)v[7],bottom=(int)v[8]},
                         ParkedY=(int)v[9]};
+                    if(!legacy){
+                        if(v[10]<0 || v[10]>=v[7]-v[5] || v[11]<0 || v[11]>=v[8]-v[6] ||
+                            v[14]<=0 || v[15]<=0)return null;
+                        move.Offset=new Size((int)v[10],(int)v[11]);
+                        move.Work=new Rectangle((int)v[12],(int)v[13],(int)v[14],(int)v[15]);
+                    }
+                    return move;
                 }
                 internal bool SameWindow()
                 {
@@ -157,10 +169,18 @@ namespace KeyWindow
                             if(!RecoveryPending)recoveryLog("복구 기록 폐기","게임 창이 이미 복구되었거나 위치가 변경되었습니다.");
                             return;
                         }
-                        var destination=VisibleHome(saved.Home);
-                        if(!saved.SameWindow() || IsIconic(window) || !IsWindowVisible(window))return;
-                        if(!SetWindowPos(window,IntPtr.Zero,destination.left,destination.top,0,0,PositionOnly) ||
-                            !GetWindowRect(window,out current) || MonitorFromRect(ref current,0)==IntPtr.Zero)
+                        // Older records have only the outer rectangle. Use the current
+                        // frame inset and fit the position to the available desktop.
+                        Size inset=saved.Offset;
+                        if(saved.Work.IsEmpty){
+                            var origin=Origin(window);
+                            inset=new Size(origin.X-current.left,origin.Y-current.top);
+                        }
+                        var destination=new Rectangle(AsRectangle(saved.Home).Location+inset,SizeOf(window));
+                        Func<bool> owned=()=>saved.SameWindow() && !IsIconic(window) && IsWindowVisible(window) &&
+                            !IsHungAppWindow(window) && Normal(window);
+                        if(!owned())return;
+                        if(!RestoreClient(window,owned,saved.Home,destination,saved.Work,recoveryLog))
                             throw new InvalidOperationException("게임 창을 화면으로 복구하지 못했습니다.");
                         recoveryLog("비정상 종료 복구","화면 밖 게임 창 복구 · PID="+saved.Pid);
                         ClearRecord();

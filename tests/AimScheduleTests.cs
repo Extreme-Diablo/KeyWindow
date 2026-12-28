@@ -1,4 +1,5 @@
 using System;
+using System.Drawing;
 using System.Reflection;
 using System.Windows.Forms;
 
@@ -59,18 +60,65 @@ namespace KeyWindow
             }
             bool exhausted=false;
             try{retry.Failed("조준 좌표 1/4",1460,now,150);}
-            catch(InvalidOperationException e){exhausted=e.Message.Contains("3회 소진");}
-            Check(exhausted && retry.Count==3,"Fourth failure must stop retries");
-            Console.WriteLine("PASS timeouts and unspecified failures retry at 200/500/1000 ms then stop");
+            catch(TransientInputException e){exhausted=e.Message.Contains("3회 소진");}
+            Check(exhausted && retry.Count==3,"Fourth failure must request recovery");
+            Console.WriteLine("PASS timeouts and unspecified failures retry at 200/500/1000 ms then request recovery");
             retry.Reset();
             Check(retry.Count==0 && retry.Ready(0),"Retry leaked across sessions");
             foreach(int error in new[]{5,1400}){
                 bool refused=false;
                 try{retry.Failed("활성 알림",error,now,0);}
-                catch(InvalidOperationException e){refused=e.Message.Contains("Win32 "+error);}
+                catch(InvalidOperationException e){refused=!(e is TransientInputException) && e.Message.Contains("Win32 "+error);}
                 Check(refused && retry.Count==0,"Non-transient error scheduled an unsafe retry");
             }
             Console.WriteLine("PASS reset clears old deadlines and permanent errors fail immediately");
+        }
+
+        static long DeferPosition(AimPositionRetry retry,long now,Point cursor)
+        {
+            Check(!retry.Deferred && retry.Count==0 && retry.Ready(now,Helper,cursor),"Position retry was not reset");
+            int attempt=0;
+            foreach(int delay in new[]{200,500,1000}){
+                attempt++;
+                Check(retry.Failed(now,Helper,cursor)==delay && retry.Count==attempt && !retry.Deferred &&
+                    !retry.Ready(now+delay-1,Helper,cursor) && retry.Ready(now+delay,Helper,cursor),
+                    "Incorrect position retry deadline or count");
+                now+=delay;
+            }
+            Check(retry.Failed(now,Helper,cursor)==0 && retry.Deferred,"Persistent clamp must defer positioning");
+            return now;
+        }
+
+        static void PositionFailures()
+        {
+            var aim=new Point(990,524);
+            Check(AimSession.DesiredOrigin(new Point(-370,62),aim)==new Point(-1360,-462) &&
+                AimSession.DesiredOrigin(new Point(1200,-120),aim)==new Point(210,-644) &&
+                AimSession.DesiredOrigin(aim,aim)==Point.Empty,"Signed client origin across desktop axes");
+            Console.WriteLine("PASS aim offsets preserve negative monitor coordinates and cross the desktop origin");
+
+            var retry=new AimPositionRetry();
+            var cursor=new Point(-100,-60);
+            long now=1000;
+            // Move one axis at a time, then change foreground with a stationary cursor.
+            foreach(var next in new[]{new Point(-132,-60),new Point(-100,-28),cursor}){
+                now=DeferPosition(retry,now,cursor);
+                var front=next==cursor ? Other : Helper;
+                Check(!retry.Ready(now+999,front,next),"New position bypassed the minimum cooldown");
+                now+=1000;
+                Check(!retry.Ready(now,Helper,new Point(-131,-29)) && retry.Deferred,
+                    "Subthreshold cursor drift restarted positioning");
+                Check(retry.Ready(now,front,next) && !retry.Deferred && retry.Count==0,
+                    "A 32px axis change or a new window did not restore the retry budget");
+            }
+            now=DeferPosition(retry,now,cursor)+60000;
+            Check(!retry.Ready(now,Helper,cursor) && retry.Deferred,"Time alone restarted a clamped move");
+            retry.Reset();
+            Check(retry.Ready(now,Helper,cursor) && !retry.Deferred && retry.Count==0 &&
+                retry.Failed(now,Helper,cursor)==200,"Explicit reset did not clear deferral");
+            retry.Reset();
+            Check(retry.Ready(now,Helper,cursor) && retry.Count==0,"Reset retained a pending position deadline");
+            Console.WriteLine("PASS bounded positioning retries, cooldown, cursor and focus recovery, explicit reset");
         }
 
         static void BackgroundInput()
@@ -215,6 +263,7 @@ namespace KeyWindow
                 Application.SetCompatibleTextRenderingDefault(false);
                 Transitions();
                 DeliveryFailures();
+                PositionFailures();
                 BackgroundInput();
                 DirectPlay();
                 return 0;

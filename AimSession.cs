@@ -57,15 +57,59 @@ namespace KeyWindow
         }
     }
 
+    // A window can be clamped to a monitor even though SetWindowPos succeeds.
+    // Keep this separate from delivery timeouts: a restored, responsive window
+    // can still accept keys while the cursor is over an unreachable location.
+    internal sealed class AimPositionRetry
+    {
+        static readonly int[] Delays={200,500,1000};
+        long next;
+        IntPtr blockedWindow;
+        Point blockedCursor;
+        internal int Count { get; private set; }
+        internal bool Deferred { get { return Count>Delays.Length; } }
+        internal void Reset(){Count=0;next=0;}
+        internal int Failed(long now,IntPtr front,Point cursor)
+        {
+            if(Count<Delays.Length){
+                int delay=Delays[Count++];
+                next=now+delay;
+                return delay;
+            }
+            Count=Delays.Length+1;
+            blockedWindow=front;
+            blockedCursor=cursor;
+            next=now+1000;
+            return 0;
+        }
+        internal bool Ready(long now,IntPtr front,Point cursor)
+        {
+            if(now<next)return false;
+            if(!Deferred)return true;
+            if(front==blockedWindow && Math.Abs(cursor.X-blockedCursor.X)<32 &&
+                Math.Abs(cursor.Y-blockedCursor.Y)<32)return false;
+            Reset();
+            return true;
+        }
+    }
+
     // Per-run state. Only the bound game window is ever positioned or notified.
     internal sealed partial class AimSession
     {
         [StructLayout(LayoutKind.Sequential)]
         struct Rect { public int left,top,right,bottom; }
+        [StructLayout(LayoutKind.Sequential)]
+        struct MonitorInfo { public int size; public Rect bounds,work; public uint flags; }
         [DllImport("user32.dll")] static extern bool GetCursorPos(out Point p);
         [DllImport("user32.dll")] static extern bool ClientToScreen(IntPtr window,ref Point p);
         [DllImport("user32.dll")] static extern bool GetClientRect(IntPtr window,out Rect r);
         [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr window,out Rect r);
+        [DllImport("user32.dll")] static extern uint GetDpiForWindow(IntPtr window);
+        [DllImport("user32.dll")] static extern IntPtr MonitorFromWindow(IntPtr window,uint flags);
+        [DllImport("user32.dll")] static extern IntPtr MonitorFromPoint(Point point,uint flags);
+        [DllImport("user32.dll")] static extern IntPtr MonitorFromRect(ref Rect rect,uint flags);
+        [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern bool GetMonitorInfo(IntPtr monitor,ref MonitorInfo info);
+        [DllImport("shcore.dll")] static extern int GetDpiForMonitor(IntPtr monitor,int type,out uint x,out uint y);
         [DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
         [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
         [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Point p);
@@ -75,7 +119,7 @@ namespace KeyWindow
         [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr window,int index);
         [DllImport("user32.dll")] static extern int SetWindowLong(IntPtr window,int index,int value);
         [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
-        [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr window,IntPtr after,int x,int y,int w,int h,uint flags);
+        [DllImport("user32.dll",SetLastError=true)] static extern bool SetWindowPos(IntPtr window,IntPtr after,int x,int y,int w,int h,uint flags);
         internal static bool TrySendPoint(IntPtr window,Point point,out int error)
         {
             return Target.TryNotify(window,0x200,IntPtr.Zero,new IntPtr((point.Y<<16)|(point.X&65535)),150,out error);
@@ -88,9 +132,14 @@ namespace KeyWindow
         readonly Size clientSize;
         readonly AimSchedule schedule=new AimSchedule();
         readonly DeliveryRetry pointRetry=new DeliveryRetry();
+        readonly AimPositionRetry positionRetry=new AimPositionRetry();
+        internal string PositionStatus {
+            get { return positionRetry.Deferred ? "조준 보류" : positionRetry.Count>0 ? "조준 재시도" : ""; }
+        }
         public int Updates { get; private set; }
         public string Status {
-            get { return "시작 좌표 ("+aim.X+", "+aim.Y+") · 좌표 전달 "+Updates+"회"; }
+            get { return "시작 좌표 ("+aim.X+", "+aim.Y+") · 좌표 전달 "+Updates+"회"+
+                (PositionStatus=="" ? "" : " · "+PositionStatus); }
         }
         AimSession(Target t,Point anchor,Size size) { target=t;game=t.Window;aim=anchor;clientSize=size; }
 
@@ -105,6 +154,26 @@ namespace KeyWindow
             Rect r;
             if(!GetClientRect(w,out r))throw new InvalidOperationException("게임 화면 크기를 확인하지 못했습니다.");
             return new Size(r.right-r.left,r.bottom-r.top);
+        }
+        // The baseline belongs to the input run, including runs without an F1 point.
+        // Iconic windows have no usable client rectangle until Windows restores them.
+        internal static Size VerifyClient(Target t,Size expected)
+        {
+            if(!t.IsGame || t.Demo || t.Minimized || t.Hidden || !t.StillOwned || t.Hung)return expected;
+            var dpi=EnterPixels();
+            try{
+                var current=SizeOf(t.Window);
+                if(t.Minimized)return expected;
+                if(!expected.IsEmpty && current!=expected)throw SizeChanged(expected,current);
+                if(current.Width<=0 || current.Height<=0)
+                    throw new InvalidOperationException("게임 영역 크기를 확인할 수 없습니다. 게임에서 다시 시작하세요.");
+                return current;
+            }finally{SetThreadDpiAwarenessContext(dpi);}
+        }
+        static InvalidOperationException SizeChanged(Size saved,Size current)
+        {
+            return new InvalidOperationException("게임 영역 크기 변경 · 시작 "+Dimensions(saved)+
+                " · 현재 "+Dimensions(current)+" · 게임에서 다시 시작하세요.");
         }
         static Point Origin(IntPtr w)
         {
@@ -126,7 +195,10 @@ namespace KeyWindow
             try{
                 if(!t.Foreground){
                     if(saved==null || saved.target!=t || t.Switching)return null;
-                    if(!t.Minimized && SizeOf(t.Window)!=saved.clientSize)return null;
+                    if(!t.Minimized){
+                        var current=SizeOf(t.Window);
+                        if(current!=saved.clientSize && !t.Minimized)throw SizeChanged(saved.clientSize,current);
+                    }
                     return saved.aim;
                 }
                 return CursorPoint(t);
@@ -157,7 +229,7 @@ namespace KeyWindow
             var dpi=EnterPixels();
             try{
                 var client=new Rectangle(Origin(w),SizeOf(w));
-                return client.Contains(System.Windows.Forms.Screen.FromHandle(w).Bounds)
+                return client.Contains(AsRectangle(MonitorData(MonitorFromWindow(w,2)).bounds))
                     ? GameDisplay.FullScreen : GameDisplay.Windowed;
             }finally{SetThreadDpiAwarenessContext(dpi);}
         }
@@ -212,8 +284,112 @@ namespace KeyWindow
                 GetAncestor(WindowFromPoint(cursor),2)==front && Above(front,game) && !MouseDown();
         }
         Rect initial;
+        Rectangle initialClient,initialWork;
+        Size lastPlacedSize;
         Point offset;
+        Point expectedOrigin;
+        uint initialDpi;
+        IntPtr initialMonitor;
+        uint moveDpi;
+        IntPtr moveMonitor;
+        bool CrossedDisplay { get { return moveMonitor!=MonitorFromWindow(game,2) || moveDpi!=GetDpiForWindow(game); } }
+        internal Action<string,string> Log { get; set; }
+        static string XY(Point p){return "("+p.X+", "+p.Y+")";}
+        static string Dimensions(Size size){return size.Width+"×"+size.Height;}
+        static string Bounds(Rect r)
+        {
+            return XY(new Point(r.left,r.top))+" "+Dimensions(new Size(r.right-r.left,r.bottom-r.top));
+        }
+        // Diagnostic reads must not mask the operation's original Win32 error.
+        string CurrentGeometry(string frame="실제 창")
+        {
+            if(!target.StillOwned)return "대상 변경 · 실제 창 확인 불가";
+            Rect r;
+            var p=Point.Empty;
+            string window=GetWindowRect(game,out r) ? Bounds(r) : "확인 불가";
+            string origin=ClientToScreen(game,ref p) ? XY(p) : "위치 미확인";
+            string size=GetClientRect(game,out r) ? Dimensions(new Size(r.right-r.left,r.bottom-r.top)) : "크기 미확인";
+            return frame+" "+window+" · 실제 영역 "+origin+" "+size+" · 창 DPI "+GetDpiForWindow(game)+
+                " · 현재 화면 "+DisplayInfo(MonitorFromWindow(game,2));
+        }
+        static string DisplayInfo(IntPtr monitor)
+        {
+            var info=new MonitorInfo{size=Marshal.SizeOf(typeof(MonitorInfo))};
+            if(monitor==IntPtr.Zero || !GetMonitorInfo(monitor,ref info))return "화면 정보 없음";
+            // Read effective DPI in the same per-monitor context as the position.
+            uint x,y;
+            string scale=GetDpiForMonitor(monitor,0,out x,out y)==0 && x>0
+                ? ((x*100+48)/96)+"% ("+x+" DPI)" : "배율 미확인";
+            return ((info.flags&1)!=0 ? "주 " : "보조 ")+Bounds(info.bounds)+" "+scale;
+        }
+        static MonitorInfo MonitorData(IntPtr monitor)
+        {
+            var info=new MonitorInfo{size=Marshal.SizeOf(typeof(MonitorInfo))};
+            if(monitor==IntPtr.Zero || !GetMonitorInfo(monitor,ref info))
+                throw new InvalidOperationException("모니터 작업 영역을 확인하지 못했습니다.");
+            return info;
+        }
+        static Rectangle AsRectangle(Rect r)
+        {
+            return Rectangle.FromLTRB(r.left,r.top,r.right,r.bottom);
+        }
+        static Rectangle HomeWork(Rect frame)
+        {
+            return AsRectangle(MonitorData(MonitorFromRect(ref frame,1)).work); // default to primary
+        }
+        internal static Rectangle FitHome(Rectangle savedClient,Rectangle work,int captionHeight)
+        {
+            int x=Math.Max(work.Left,Math.Min(savedClient.Left,work.Right-savedClient.Width));
+            int y=Math.Max(work.Top+captionHeight,Math.Min(savedClient.Top,work.Bottom-savedClient.Height));
+            return new Rectangle(x,y,savedClient.Width,savedClient.Height);
+        }
+        // After a DPI transition the old outer bounds may no longer describe
+        // the same client. Measure the current frame before making one correction.
+        static bool AlignClient(IntPtr window,Rectangle desired,Rect actual,Rectangle client)
+        {
+            var frame=AsRectangle(actual);
+            var outer=frame.Size+desired.Size-client.Size;
+            if(outer.Width<=0 || outer.Height<=0)return false;
+            uint flags=desired.Size==client.Size ? PositionOnly : PositionOnly&~1u;
+            return SetWindowPos(window,IntPtr.Zero,frame.Left+desired.Left-client.Left,
+                frame.Top+desired.Top-client.Top,outer.Width,outer.Height,flags);
+        }
+        static bool RestoreClient(IntPtr window,Func<bool> owned,Rect frame,Rectangle saved,
+            Rectangle savedWork,Action<string,string> log)
+        {
+            var work=HomeWork(frame);
+            bool relocate=work!=savedWork || MonitorFromRect(ref frame,0)==IntPtr.Zero;
+            var desired=relocate ? FitHome(saved,work,Math.Max(0,saved.Top-frame.top)) : saved;
+            int x=frame.left+desired.Left-saved.Left,y=frame.top+desired.Top-saved.Top;
+            Rect actual;
+            var beforeDpi=GetDpiForWindow(window);
+            var beforeMonitor=MonitorFromWindow(window,2);
+            var beforeSize=SizeOf(window);
+            if(!owned() || !SetWindowPos(window,IntPtr.Zero,x,y,0,0,PositionOnly) ||
+                !owned() || !GetWindowRect(window,out actual))return false;
+            var client=new Rectangle(Origin(window),SizeOf(window));
+            if(client.Size!=desired.Size && beforeSize==desired.Size &&
+                beforeDpi==GetDpiForWindow(window) && beforeMonitor==MonitorFromWindow(window,2))
+                throw SizeChanged(desired.Size,client.Size);
+            int caption=Math.Max(0,client.Top-actual.top);
+            if(relocate || (saved.Top-frame.top<caption && frame.top>=work.Top && desired.Top-caption<work.Top))
+                desired=FitHome(saved,work,caption);
+            bool adjust=client!=desired;
+            if(adjust){
+                if(!owned() || !AlignClient(window,desired,actual,client) || !owned() ||
+                    !GetWindowRect(window,out actual))return false;
+                client=new Rectangle(Origin(window),SizeOf(window));
+            }
+            bool ok=client==desired && MonitorFromRect(ref actual,0)!=IntPtr.Zero;
+            if(log!=null && (adjust || relocate || !ok || !actual.Equals(frame)))
+                log("창 복원 보정",(relocate ? "화면 배치 변경 · " : "")+(ok ? "일치" : "불일치")+
+                    " · 목표 영역 "+XY(desired.Location)+" "+Dimensions(desired.Size)+
+                    " · 실제 영역 "+XY(client.Location)+" "+Dimensions(client.Size)+" · 실제 창 "+Bounds(actual));
+            return ok;
+        }
+        internal static Point DesiredOrigin(Point cursor,Point aim){return cursor-(Size)aim;}
         bool moved;
+        internal bool Moving { get { return moved; } }
         int sent;
         long nextStep;
         internal bool Waiting { get { return schedule.PauseKeys(moved); } }
@@ -224,6 +400,7 @@ namespace KeyWindow
             // Only the timing and completion state of the last transfer are stale.
             schedule.Reset();
             pointRetry.Reset();
+            positionRetry.Reset();
         }
 
         // This move outlives a single coordinate transfer. In particular it must never
@@ -236,18 +413,38 @@ namespace KeyWindow
                 internal Point min,max;
                 internal Rect normal;
             }
-            [DllImport("user32.dll")] static extern int GetSystemMetrics(int index);
-            [DllImport("user32.dll")] static extern IntPtr MonitorFromRect(ref Rect rect,uint flags);
-            [DllImport("user32.dll")] static extern IntPtr MonitorFromWindow(IntPtr window,uint flags);
+            delegate bool MonitorVisitor(IntPtr monitor,IntPtr dc,ref Rect bounds,IntPtr data);
+            [DllImport("user32.dll")] static extern bool EnumDisplayMonitors(IntPtr dc,IntPtr clip,MonitorVisitor visitor,IntPtr data);
+            static int ParkedTop()
+            {
+                int bottom=int.MinValue;
+                MonitorVisitor visit=delegate(IntPtr monitor,IntPtr dc,ref Rect bounds,IntPtr data){
+                    bottom=Math.Max(bottom,bounds.bottom);
+                    return true;
+                };
+                if(!EnumDisplayMonitors(IntPtr.Zero,IntPtr.Zero,visit,IntPtr.Zero) || bottom==int.MinValue)
+                    throw new InvalidOperationException("화면 밖 이동 위치를 확인하지 못했습니다.");
+                return bottom+64;
+            }
             [DllImport("user32.dll")] static extern bool GetWindowPlacement(IntPtr hwnd,ref Placement p);
             [DllImport("user32.dll")] static extern bool SetWindowPlacement(IntPtr hwnd,ref Placement p);
             [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr hwnd,int command);
             Target owner;
             bool native,windowsPlacement;
             Rect home;
+            Rectangle homeClient,homeWork;
+            internal Size SavedSize { get { return Parked && !windowsPlacement ? homeClient.Size : Size.Empty; } }
             Placement original;
             internal bool Parked { get { return owner!=null; } }
             internal bool Native { get { return Parked && native; } }
+            internal bool WorkAreaChanged {
+                get {
+                    if(!Parked || native)return false;
+                    var dpi=EnterPixels();
+                    try{return HomeWork(home)!=homeWork;}
+                    finally{SetThreadDpiAwarenessContext(dpi);}
+                }
+            }
             internal bool RestoredExternally {
                 get { return Parked && !owner.Minimized && (native || MonitorFromWindow(owner.Window,0)!=IntPtr.Zero); }
             }
@@ -327,13 +524,18 @@ namespace KeyWindow
                         !GetWindowRect(window,out home) || !GetWindowPlacement(window,ref original) ||
                         MonitorFromRect(ref home,0)==IntPtr.Zero)
                         throw new InvalidOperationException("화면에 보이는 일반 창 모드에서 최소화를 사용하세요.");
-                    Size size=SizeOf(window);
-                    // SM_YVIRTUALSCREEN + SM_CYVIRTUALSCREEN includes monitors above and below the primary.
-                    int y=GetSystemMetrics(77)+GetSystemMetrics(79)+64;
+                    homeClient=new Rectangle(Origin(window),SizeOf(window));
+                    homeWork=HomeWork(home);
+                    int y=native ? 0 : ParkedTop();
                     if(target.Foreground || target.Switching || !target.StillOwned)return;
                     if(!native){
                         SaveRecovery(target,y);
-                        if(target.Foreground || target.Switching || !target.Valid || target.Minimized || target.Hidden){
+                        // A drag or display change during the write invalidates the
+                        // restore point. Sample the new position on the next tick.
+                        Rect current;
+                        if(target.Foreground || target.Switching || !target.Valid || target.Minimized ||
+                            target.Hidden || target.Hung || !Normal(window) ||
+                            !GetWindowRect(window,out current) || !current.Equals(home)){
                             ReleaseOwner();
                             return;
                         }
@@ -347,10 +549,25 @@ namespace KeyWindow
                         return;
                     }
                     Rect actual;
+                    uint oldDpi=GetDpiForWindow(window);
+                    var oldMonitor=MonitorFromWindow(window,2);
                     if(!SetWindowPos(window,IntPtr.Zero,home.left,y,0,0,PositionOnly) ||
-                        !GetWindowRect(window,out actual) || MonitorFromRect(ref actual,0)!=IntPtr.Zero ||
-                        target.Hidden || SizeOf(window)!=size)
+                        !CanRestore() || !GetWindowRect(window,out actual) || MonitorFromRect(ref actual,0)!=IntPtr.Zero)
                         throw new InvalidOperationException("게임 창을 화면 밖으로 옮기지 못했습니다.");
+                    var client=new Rectangle(Origin(window),SizeOf(window));
+                    if(client.Size!=homeClient.Size){
+                        if(oldDpi==GetDpiForWindow(window) && oldMonitor==MonitorFromWindow(window,2))
+                            throw SizeChanged(homeClient.Size,client.Size);
+                        var desired=new Rectangle(client.Location,homeClient.Size);
+                        if(!CanRestore() || !AlignClient(window,desired,actual,client) || !CanRestore() ||
+                            !GetWindowRect(window,out actual) || MonitorFromRect(ref actual,0)!=IntPtr.Zero ||
+                            SizeOf(window)!=homeClient.Size)
+                            throw new InvalidOperationException("화면 밖 이동 중 게임 영역 크기를 유지하지 못했습니다.");
+                        if(recoveryLog!=null)recoveryLog("화면 밖 이동 보정","게임 영역 "+Dimensions(homeClient.Size)+" 유지");
+                    }
+                    // Crash recovery only claims a window at the recorded coordinates.
+                    if(ownsRecord && (actual.left!=home.left || actual.top!=y))
+                        throw new InvalidOperationException("화면 밖 위치가 복구 기록과 달라 게임 창을 복원합니다.");
                     if(target.Foreground)Restore();
                 } catch {
                     Restore();
@@ -358,15 +575,10 @@ namespace KeyWindow
                 } finally { SetThreadDpiAwarenessContext(dpi); }
             }
 
-            static Rect VisibleHome(Rect saved)
+            bool CanRestore()
             {
-                if(MonitorFromRect(ref saved,0)!=IntPtr.Zero)return saved;
-                // The monitor holding the original position was disconnected.
-                int w=saved.right-saved.left,h=saved.bottom-saved.top;
-                saved.left=Math.Max(0,(GetSystemMetrics(0)-w)/2);
-                saved.top=Math.Max(0,(GetSystemMetrics(1)-h)/2);
-                saved.right=saved.left+w;saved.bottom=saved.top+h;
-                return saved;
+                return owner!=null && owner.StillOwned && !owner.Hidden && !owner.Minimized &&
+                    !owner.Hung && !IsZoomed(owner.Window);
             }
 
             internal void Restore()
@@ -391,14 +603,10 @@ namespace KeyWindow
                         if(owner.Minimized)p.show=7; // SW_SHOWMINNOACTIVE
                         restored=restored && SetWindowPlacement(window,ref p);
                     }else{
-                        Rect actual;
-                        int w=home.right-home.left,h=home.bottom-home.top;
-                        home=VisibleHome(home);
-                        restored=SetWindowPos(window,IntPtr.Zero,home.left,home.top,0,0,PositionOnly) &&
-                            GetWindowRect(window,out actual) && actual.Equals(home);
-                        if(!restored && owner.StillOwned && !owner.Hidden && !IsZoomed(window))
-                            restored=SetWindowPos(window,IntPtr.Zero,home.left,home.top,w,h,PositionOnly&~1u) &&
-                                GetWindowRect(window,out actual) && actual.Equals(home);
+                        // Do not undo an independent user resize while parked.
+                        // The run checks that size and stops instead of remapping its keys.
+                        var desired=new Rectangle(homeClient.Location,SizeOf(window));
+                        restored=RestoreClient(window,CanRestore,home,desired,homeWork,recoveryLog);
                     }
                     if(!restored)throw new InvalidOperationException("게임 창을 원위치로 돌리지 못했습니다. 복구를 다시 누르세요.");
                     ReleaseOwner();
@@ -406,11 +614,138 @@ namespace KeyWindow
             }
         }
 
+        void CheckWindow()
+        {
+            target.CheckAvailable();
+            if(target.Minimized || !Normal(game))
+                throw new InvalidOperationException("조준 중 게임 창 상태가 바뀌었습니다. 일반 창 모드와 연결 상태를 확인하세요.");
+        }
+        internal void PrepareRecovery()
+        {
+            var dpi=EnterPixels();
+            try{
+                CheckWindow();
+                RestorePixels();
+                CheckClientSize("자동 복구 전");
+                ResetAfterMinimize();
+            }finally{SetThreadDpiAwarenessContext(dpi);}
+        }
+        void CheckClientSize(string phase)
+        {
+            CheckWindow();
+            Size size=SizeOf(game);
+            if(size!=clientSize)
+                throw new InvalidOperationException(phase+" 게임 영역 크기 변경 · 시작 "+Dimensions(clientSize)+
+                    " · 현재 "+Dimensions(size)+" · 일반 창 모드에서 다시 시작하세요.");
+        }
+
+        // All rectangles are physical desktop pixels, including negative coordinates.
+        // Preserve the saved client point when the frame changes on a different DPI.
+        bool BeginMove(Point cursor)
+        {
+            CheckClientSize("조준 이동 전");
+            if(!GetWindowRect(game,out initial))throw new InvalidOperationException("게임 창 위치를 저장하지 못했습니다.");
+            var origin=Origin(game);
+            initialClient=new Rectangle(origin,clientSize);
+            initialWork=HomeWork(initial);
+            offset=new Point(origin.X-initial.left,origin.Y-initial.top);
+            initialDpi=GetDpiForWindow(game);
+            initialMonitor=MonitorFromWindow(game,2);
+            if(Log!=null)Log("조준 환경","게임 화면 "+DisplayInfo(initialMonitor)+
+                " · 커서 화면 "+DisplayInfo(MonitorFromPoint(cursor,2))+" · 창 DPI "+initialDpi+
+                " · 원래 창 "+Bounds(initial)+" · 게임 영역 "+XY(origin)+" "+Dimensions(clientSize)+
+                " · 시작 좌표 "+XY(aim)+" · 커서 "+XY(cursor));
+            // A synchronous log write can outlive a drag or a focus switch.
+            // Take a fresh snapshot next time instead of undoing a user's move.
+            CheckClientSize("조준 이동 직전");
+            Rect current;
+            if(!GetWindowRect(game,out current))throw new InvalidOperationException("게임 창 위치를 확인하지 못했습니다.");
+            if(current.Equals(initial) && Origin(game)==origin)return true;
+            if(Log!=null)Log("조준 이동 대기","이동 전 위치 변경 · "+CurrentGeometry());
+            return false;
+        }
+        bool Place(Point origin,Size outerSize,bool correction)
+        {
+            bool resize=!outerSize.IsEmpty;
+            uint flags=resize ? PositionOnly&~1u : PositionOnly;
+            string action=correction ? "조준 보정" : "조준 이동";
+            string request="요청 창 "+XY(origin)+(resize ? " "+Dimensions(outerSize) : " (크기 유지)")+
+                " · 목표 영역 "+XY(expectedOrigin)+" "+Dimensions(clientSize);
+            Rect actual;
+            Point client;
+            Size size;
+            try{
+                if(!SetWindowPos(game,IntPtr.Zero,origin.X,origin.Y,outerSize.Width,outerSize.Height,flags)){
+                    int error=Marshal.GetLastWin32Error();
+                    throw new InvalidOperationException(action+" 실패 · Win32 "+error);
+                }
+                moved=true;
+                CheckWindow();
+                if(!GetWindowRect(game,out actual))throw new InvalidOperationException("이동한 게임 창 위치를 확인하지 못했습니다.");
+                client=Origin(game);
+                size=SizeOf(game);
+                if(size!=clientSize && !CrossedDisplay)
+                    throw SizeChanged(clientSize,size);
+                lastPlacedSize=size;
+            }catch(InvalidOperationException e){
+                if(Log!=null)Log(action,(sent+1)+"/4 · "+e.Message+" · "+request+" · "+CurrentGeometry());
+                throw;
+            }
+            bool positionOK=client==expectedOrigin,sizeOK=size==clientSize;
+            if(Log!=null && (sent==0 || correction || !positionOK || !sizeOK)){
+                string result=positionOK ? (sizeOK ? "일치" : "크기 불일치") :
+                    (sizeOK ? "위치 불일치" : "위치·크기 불일치");
+                Log(action,(sent+1)+"/4 · "+result+" · "+request+" · 실제 창 "+Bounds(actual)+
+                    " · 실제 영역 "+XY(client)+" "+Dimensions(size)+" · 창 DPI "+moveDpi+" → "+GetDpiForWindow(game)+
+                    " · 도착 화면 "+DisplayInfo(MonitorFromWindow(game,2))+
+                    (actual.Equals(initial) && !positionOK ? " · 원래 위치와 동일" : ""));
+            }
+            offset=new Point(client.X-actual.left,client.Y-actual.top);
+            return positionOK && sizeOK;
+        }
+        bool PositionAt(Point cursor)
+        {
+            // A four-message transfer can cross a display boundary more than once.
+            moveMonitor=moved ? MonitorFromWindow(game,2) : initialMonitor;
+            moveDpi=moved ? GetDpiForWindow(game) : initialDpi;
+            expectedOrigin=DesiredOrigin(cursor,aim);
+            return Place(expectedOrigin-(Size)offset,Size.Empty,false);
+        }
+        bool CorrectFrame()
+        {
+            // Correct once from the measured frame. A size change is eligible
+            // only during our own cross-monitor move, never on a user resize.
+            CheckWindow();
+            Size current=SizeOf(game),outer=Size.Empty;
+            if(current!=lastPlacedSize)throw SizeChanged(clientSize,current);
+            if(current!=clientSize){
+                if(!CrossedDisplay)return false;
+                Rect r;
+                if(!GetWindowRect(game,out r))return false;
+                outer=new Size(r.right-r.left,r.bottom-r.top)+clientSize-current;
+                if(outer.Width<=0 || outer.Height<=0)return false;
+            }
+            return Place(expectedOrigin-(Size)offset,outer,true);
+        }
+        void PositionFailed(long now,IntPtr front,Point cursor,Engine engine)
+        {
+            var watch=Stopwatch.StartNew();
+            int step=Math.Min(sent+1,4);
+            schedule.Retry();
+            RestorePixels();
+            CheckClientSize("조준 복원 후");
+            int delay=positionRetry.Failed(now+watch.ElapsedMilliseconds,front,cursor);
+            engine.ReportRetry("조준 위치 불일치 "+step+"/4 · 창 복원 완료 · "+
+                (delay==0 ? "조준 보류 · 키 입력 유지 · 커서를 옮기거나 창을 전환하세요." :
+                "재시도 "+positionRetry.Count+"/3 · "+delay+"ms 후"));
+        }
+
         void PointFailed(long now,long elapsed,int error,Engine engine)
         {
             int step=sent+1;
             schedule.Retry();
             if(target.Minimized)return; // Restore the temporary offset when the window returns.
+            if(error==0 || error==1460)target.CheckAvailable();
             var restoring=Stopwatch.StartNew();
             RestorePixels();
             if(!target.Valid || target.Hidden || target.Hung || !Normal(game) || SizeOf(game)!=clientSize)
@@ -421,13 +756,44 @@ namespace KeyWindow
                 now+restoring.ElapsedMilliseconds,elapsed));
         }
 
+        bool CanContinue(IntPtr front,out Point cursor)
+        {
+            if(GetCursorPos(out cursor) && Behind(front,cursor))return true;
+            schedule.Retry();
+            RestorePixels();
+            return false;
+        }
+        bool StillAligned(long now,IntPtr front,Point cursor,Engine engine)
+        {
+            CheckWindow();
+            Size size=SizeOf(game);
+            if(size==clientSize && Origin(game)==expectedOrigin)return true;
+            if(Log!=null)Log("조준 이동 후 변경","전달 "+sent+"/4 · 목표 영역 "+XY(expectedOrigin)+" "+
+                Dimensions(clientSize)+" · "+CurrentGeometry());
+            if(size!=clientSize)throw SizeChanged(clientSize,size);
+            PositionFailed(now,front,cursor,engine);
+            return false;
+        }
+        void CompleteMove(Engine engine)
+        {
+            RestorePixels();
+            CheckClientSize("조준 복원 후");
+            schedule.Delivered();
+            Updates++;
+            if(positionRetry.Count>0)engine.ReportRetry("조준 위치 재확인 성공 · 창 복원 완료",true);
+            positionRetry.Reset();
+            if(pointRetry.Count>0)engine.ReportRetry("조준 좌표 전달 성공 · 재시도 "+pointRetry.Count+"회",true);
+            pointRetry.Reset();
+        }
+
         internal void Tick(long now,Engine engine)
         {
-            if(target.Minimized)return;
+            if(target.Minimized || engine.RecoveryPending)return;
             var dpi=EnterPixels();
             try{
+                target.CheckAvailable();
                 IntPtr front=GetForegroundWindow();
-                if(front==game)pointRetry.Reset();
+                if(front==game){pointRetry.Reset();positionRetry.Reset();}
                 Point cursor=Point.Empty;
                 bool hasCursor=front!=game && GetCursorPos(out cursor);
                 bool overGame=hasCursor && GetAncestor(WindowFromPoint(cursor),2)==game;
@@ -437,42 +803,34 @@ namespace KeyWindow
                     return;
                 }
                 if(now<nextStep || !pointRetry.Ready(now) || target.Minimized)return;
-                if(!target.Valid || target.Hidden || target.Hung || !Normal(game) || SizeOf(game)!=clientSize)
-                    throw new InvalidOperationException("창 상태가 바뀌었습니다. 일반 창 모드에서 다시 시작하세요.");
+                if(moved && !StillAligned(now,front,cursor,engine))return;
                 if(sent==4){
-                    RestorePixels();
-                    schedule.Delivered();
-                    Updates++;
-                    if(pointRetry.Count>0)engine.ReportRetry("조준 좌표 전달 성공 · 재시도 "+pointRetry.Count+"회",true);
-                    pointRetry.Reset();
+                    CompleteMove(engine);
                     return;
                 }
                 var attempt=Stopwatch.StartNew();
                 if(!moved){
-                    if(!engine.SyncGameWindow(now))return;
-                    if(!GetWindowRect(game,out initial))throw new InvalidOperationException("게임 창 위치를 저장하지 못했습니다.");
-                    offset=Origin(game);
-                    offset.Offset(-initial.left,-initial.top);
+                    if(!positionRetry.Ready(now,front,cursor)){
+                        CheckClientSize("조준 대기 중");
+                        return;
+                    }
+                    if(!engine.SyncGameWindow(now) || !CanContinue(front,out cursor))return;
+                    if(!BeginMove(cursor)){
+                        schedule.Retry();
+                        return;
+                    }
                 }
-                // One step per timer event so F2 and window close can interrupt at any point.
-                if(!GetCursorPos(out cursor) || !Behind(front,cursor)){
-                    schedule.Retry();
-                    RestorePixels();
-                    return;
+                // Check again after synchronous notifications and diagnostic writes.
+                if(!CanContinue(front,out cursor))return;
+                if(!PositionAt(cursor)){
+                    if(!CanContinue(front,out cursor))return;
+                    expectedOrigin=DesiredOrigin(cursor,aim);
+                    if(!CorrectFrame()){
+                        PositionFailed(now+attempt.ElapsedMilliseconds,front,cursor,engine);
+                        return;
+                    }
                 }
-                int x=cursor.X-aim.X-offset.X,y=cursor.Y-aim.Y-offset.Y;
-                if(!SetWindowPos(game,IntPtr.Zero,x,y,0,0,PositionOnly))
-                    throw new InvalidOperationException("게임 창 위치를 조정하지 못했습니다.");
-                moved=true;
-                if(!target.Valid || target.Hidden || SizeOf(game)!=clientSize || Origin(game)!=cursor-(Size)aim)
-                    throw new InvalidOperationException("게임 창 위치 또는 크기가 바뀌었습니다.");
-                // Recheck after SetWindowPos. Switching apps mid-transfer is
-                // recoverable. Do not send stale coordinates or end the run.
-                if(!GetCursorPos(out cursor) || !Behind(front,cursor)){
-                    schedule.Retry();
-                    RestorePixels();
-                    return;
-                }
+                if(!CanContinue(front,out cursor) || !StillAligned(now+attempt.ElapsedMilliseconds,front,cursor,engine))return;
                 int error;
                 long started=attempt.ElapsedMilliseconds;
                 if(!TrySendPoint(game,aim,out error)){
@@ -482,9 +840,14 @@ namespace KeyWindow
                 }
                 sent++;
                 nextStep=now+35;
-            }catch(InvalidOperationException){
+            }catch(TransientInputException e){
+                // Keep the temporary origin until the same window can safely be restored.
+                schedule.Retry();
+                engine.WaitForRecovery(now,e);
+            }catch(InvalidOperationException e){
                 // The user can minimize mid-transfer. Wait for a normal window
                 // before restoring its transient position, and never fake delivery.
+                if(Log!=null)Log("조준 확인 실패",e.Message+" · "+CurrentGeometry());
                 if(!target.Minimized || target.Hidden || !target.Valid || target.Hung)throw;
                 schedule.Retry();
             }finally{SetThreadDpiAwarenessContext(dpi);}
@@ -496,22 +859,24 @@ namespace KeyWindow
             try { RestorePixels(); }
             finally { SetThreadDpiAwarenessContext(dpi); }
         }
+        bool CanRestoreAim()
+        {
+            return target.StillOwned && !target.Hidden && !target.Minimized && !target.Hung && !IsZoomed(game);
+        }
         void RestorePixels()
         {
             sent=0;
             nextStep=0;
             if(!moved)return;
-            if(!target.StillOwned || target.Hidden || target.Minimized || IsZoomed(game))
-                throw new InvalidOperationException("창 상태가 변경되어 위치를 복구하지 못했습니다. 게임 창을 확인하세요.");
-            Rect r;
-            if(!SetWindowPos(game,IntPtr.Zero,initial.left,initial.top,0,0,PositionOnly)||
-               !GetWindowRect(game,out r)||!r.Equals(initial)){
-                if(!target.StillOwned || target.Hidden || target.Minimized || IsZoomed(game) ||
-                   !SetWindowPos(game,IntPtr.Zero,initial.left,initial.top,initial.right-initial.left,initial.bottom-initial.top,PositionOnly&~1u)||
-                   !GetWindowRect(game,out r)||!r.Equals(initial))
-                    throw new InvalidOperationException("창 위치 복구를 확인하지 못했습니다. 게임 창을 확인하세요.");
-            }
+            if(!CanRestoreAim())
+                throw new InvalidOperationException("창 상태 변경으로 위치 복구 실패 · 원래 창 "+Bounds(initial)+" · "+CurrentGeometry());
+            var desired=initialClient;
+            Size current=SizeOf(game);
+            if(current!=lastPlacedSize && current!=clientSize)desired.Size=current;
+            if(!RestoreClient(game,CanRestoreAim,initial,desired,initialWork,Log))
+                throw new InvalidOperationException("창 위치 복구 실패 · 원래 창 "+Bounds(initial)+" · "+CurrentGeometry());
             moved=false;
+            if(Log!=null)Log("조준 복원","원래 창 "+Bounds(initial)+" · "+CurrentGeometry("복원 창"));
         }
     }
 }

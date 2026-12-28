@@ -112,6 +112,7 @@ namespace KeyWindow
             if(Returning)return "귀환 키 전송 중";
             if(!Active)return target==null ? "대상 미지정" : target.Demo ? "테스트 준비" : "준비";
             if(trayPaused)return "전체 일시정지";
+            if(engine.WaitingForWindow)return engine.WaitStatus;
             if(engine.FocusPaused)return "게임 복귀 대기";
             return state.Text;
         }
@@ -167,7 +168,7 @@ namespace KeyWindow
                 trayPaused=!trayPaused;
                 if(trayPaused){
                     engine.Tick(now,false,false,true);
-                    if(aim!=null && !parking.Parked){
+                    if(!engine.RecoveryPending && aim!=null && !parking.Parked){
                         aim.Restore();
                         aim.ResetAfterMinimize();
                     }
@@ -176,8 +177,10 @@ namespace KeyWindow
                 }else{
                     // A focus round-trip while paused can invalidate both the game's
                     // held-key state and the last delivered point.
-                    engine.WindowRestored();
-                    if(aim!=null && !parking.Parked)aim.ResetAfterMinimize();
+                    if(!engine.RecoveryPending){
+                        engine.WindowRestored();
+                        if(aim!=null && !parking.Parked)aim.ResetAfterMinimize();
+                    }
                     activity.Write("트레이","전체 일시정지 해제");
                 }
                 // Apply focus and physical pause-key conditions on the next input tick.

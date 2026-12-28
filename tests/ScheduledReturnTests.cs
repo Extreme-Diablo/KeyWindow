@@ -128,6 +128,7 @@ namespace KeyWindow
         {
             var dpi=SetThreadDpiAwarenessContext(new IntPtr(-4));
             try{
+                foreach(bool resize in new[]{false,true})
                 using(var g=new Game())
                 using(var m=new MainForm()){
                     g.ClientSize=new Size(1280,720);
@@ -155,6 +156,17 @@ namespace KeyWindow
                         g.Buttons.Select(b=>b.LParam.ToInt32()).SequenceEqual(new[]{first,first,second}),
                         "An RMB release preserves the old F1 point and the next repeat uses the new point");
                     Set(m,"returnKey",Keys.XButton2);
+                    if(resize){
+                        Call(m,"RunStarted",0L);
+                        Call(m,"ScheduleAfter",15,0L);
+                        g.Width+=32;
+                        Tick(m,520);Tick(m,Due);Tick(m,Due+500);
+                        Check(!engine.Running && !Get<StopSchedule>(m,"schedule").Armed &&
+                            g.Buttons.Count==4 && g.Buttons.Last().Msg==0x205 &&
+                            g.Buttons.Last().LParam.ToInt32()==second && !g.HasFocus,
+                            "A resize releases the held button at the original point and cancels the scheduled click");
+                        continue;
+                    }
                     Call(m,"StopAndReturn",520L);
                     Tick(m,870);Tick(m,1030);Tick(m,1800);
                     Check(!engine.Running && !game.Foreground && !g.HasFocus && g.Buttons.Count==6 &&
@@ -173,8 +185,57 @@ namespace KeyWindow
                 }
             }finally{SetThreadDpiAwarenessContext(dpi);}
         }
+        static void TestRecovery()
+        {
+            using(var g=new Game())
+            using(var m=new MainForm()){
+                Set(m,"returnKey",Keys.None);
+                var engine=Start(m,g);
+                var retry=new DeliveryRetry();
+                for(int i=0;i<3;i++)retry.Failed("활성 알림",1460,i*2000,500);
+                try{retry.Failed("활성 알림",1460,6000,500);}
+                catch(TransientInputException e){engine.WaitForRecovery(6000,e);}
+                Tick(m,7999);
+                Check(engine.RecoveryPending && !engine.FourHeld && Get<StopSchedule>(m,"schedule").Armed,
+                    "Exhausted timeouts suspend input and keep the original scheduled deadline");
+                Tick(m,8000);
+                Tick(m,8010);
+                Check(!engine.RecoveryPending && engine.FourHeld && engine.FourCount==2,
+                    "A responsive private game recovers after the two-second delay");
+                string title=g.Text;
+                g.Text="unavailable";
+                Tick(m,Due-100);
+                Check(engine.RecoveryPending && !engine.FourHeld,"A second independent fault suspends the run");
+                Tick(m,Due);
+                int presses=g.Downs.Count;
+                g.Text=title;
+                Tick(m,Due+5000);
+                Check(!engine.Running && !engine.RecoveryPending && g.Downs.Count==presses && !g.HasFocus,
+                    "Scheduled stop cancels any pending recovery and does not restart");
+            }
+            using(var g=new Game())
+            using(var m=new MainForm()){
+                var engine=Start(m,g);
+                g.Text="unavailable";
+                Tick(m,100);
+                g.Dispose();
+                Tick(m,150);
+                Check(!engine.Running && !engine.RecoveryPending && Get<Target>(m,"target")==null &&
+                    !Get<StopSchedule>(m,"schedule").Armed,"Window loss cancels recovery and the existing schedule immediately");
+            }
+        }
         static void TestSkips()
         {
+            using(var g=new Game())
+            using(var m=new MainForm()){
+                Start(m,g);
+                Tick(m,Due);
+                g.Width+=24;
+                Tick(m,Due+500);
+                Check(!g.Downs.Contains(Keys.T) && Get<object>(m,"pendingReturn")==null &&
+                    Get<string>(m,"lastInputError").Contains("크기"),
+                    "A resize during the scheduled return delay cancels the pending input");
+            }
             foreach(string scenario in new[]{"disabled","manual","direct","changed","expired","cancel","replaced"}){
                 using(var g=new Game())
                 using(var m=new MainForm()){
@@ -206,7 +267,7 @@ namespace KeyWindow
             try{
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
-                TestDefault();TestCustom();TestMouse();TestSkips();
+                TestDefault();TestCustom();TestMouse();TestRecovery();TestSkips();
                 return 0;
             }catch(Exception e){Console.Error.WriteLine("FAIL "+e);return 1;}
         }

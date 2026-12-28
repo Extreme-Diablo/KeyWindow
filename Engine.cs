@@ -9,6 +9,13 @@ using System.Windows.Forms;
 
 namespace KeyWindow
 {
+    // Only a transient delivery or availability failure can suspend a live run.
+    // Never infer recovery eligibility from the translated error message.
+    internal sealed class TransientInputException : InvalidOperationException
+    {
+        internal TransientInputException(string message):base(message){}
+    }
+
     // Each delivery has its own budget. Delay the next timer tick that can
     // retry the operation, without blocking the UI thread between attempts.
     internal sealed class DeliveryRetry
@@ -25,7 +32,7 @@ namespace KeyWindow
             if(error!=0 && error!=1460)
                 throw new InvalidOperationException(detail);
             if(Count==Delays.Length)
-                throw new InvalidOperationException(detail+" · 재시도 "+Count+"회 소진");
+                throw new TransientInputException(detail+" · 재시도 "+Count+"회 소진");
             int delay=Delays[Count++];
             next=now+delay;
             return detail+" · 재시도 "+Count+"/"+Delays.Length+" · "+delay+"ms 후";
@@ -168,6 +175,15 @@ namespace KeyWindow
             return GetWindowThreadProcessId(hwnd, out owner) == tid && owner == pid;
         }
         public bool Valid { get { return SameOwner() && (Demo || Title(hwnd) == caption); } }
+        internal void CheckAvailable(bool checkVisibility=true)
+        {
+            if(!SameOwner())throw new InvalidOperationException("대상 창이 닫혔거나 소유자가 변경되었습니다.");
+            string issue=Hung ? "대상 창이 응답하지 않습니다." : checkVisibility && Hidden ? "게임 창이 숨겨졌습니다." :
+                !Demo && Title(hwnd)!=caption ? "대상 창 제목을 확인하지 못했습니다." : null;
+            if(issue==null)return;
+            if(IsGame && !Demo)throw new TransientInputException(issue);
+            throw new InvalidOperationException(issue);
+        }
 
         const uint WM_ACTIVATE = 0x0006;
         internal static bool TryNotify(IntPtr window,uint message,IntPtr w,IntPtr l,uint timeout,out int error)
@@ -185,21 +201,31 @@ namespace KeyWindow
             failure=null;
             IntPtr other=GetForegroundWindow();
             if (other==IntPtr.Zero || other==hwnd) return false;
-            if (!IsGame || !Valid || Hidden)
-                throw new InvalidOperationException("창 전환 중입니다. 대상 창 상태를 확인하세요.");
+            if (!IsGame)throw new InvalidOperationException("활성 알림 대상이 게임 창이 아닙니다.");
+            CheckAvailable();
             int error;
             // WA_ACTIVE is sent only to the selected game. Never change the system foreground window.
             if(!TryNotify(hwnd,WM_ACTIVATE,new IntPtr(1),other,500,out error)){
-                if(!Valid || Hidden || Hung)
-                    throw new InvalidOperationException("활성 알림 실패 · 게임 창 상태 변경 · Win32 "+error);
+                if(error==0 || error==1460)CheckAvailable();
                 failure=error;
                 return false;
             }
-            if (!Valid || Hidden)
-                throw new InvalidOperationException("활성 알림 중 창 상태가 바뀌어 중지했습니다.");
+            if (!Valid || Hidden || Hung){
+                if(!EndBackground())throw new InvalidOperationException("창 상태 변경 중 비활성 알림 전달에 실패했습니다.");
+                CheckAvailable();
+                return false;
+            }
             // A quick return to the game can race the synchronous notification.
             // Let the next tick re-evaluate focus without ending a valid run.
-            return !Foreground;
+            IntPtr front=GetForegroundWindow();
+            if(front==IntPtr.Zero || (front!=hwnd && !Minimized &&
+                AimSession.DetectDisplay(this)!=GameDisplay.Windowed)){
+                // The notification arrived, but the caller cannot record a
+                // background session if the mode changed during WM_ACTIVATE.
+                if(!EndBackground())throw new InvalidOperationException("창 전환 중 비활성 알림 전달에 실패했습니다.");
+                return false;
+            }
+            return front!=hwnd;
         }
 
         public bool EndBackground()
@@ -254,11 +280,15 @@ namespace KeyWindow
         void Send(uint message,int value,int lp,bool down)
         {
             // A release may still be needed if the same window has just changed its title.
-            if (!SameOwner() || (down && !Valid)) throw new InvalidOperationException("대상 창 연결이 끊겼습니다.");
+            if(down)CheckAvailable(false);
+            else if(!SameOwner())throw new InvalidOperationException("대상 창 연결이 끊겼습니다.");
             if (!PostMessage(hwnd,message,new IntPtr(value),new IntPtr(lp)))
             {
                 int e = Marshal.GetLastWin32Error();
-                throw new InvalidOperationException("전송 실패 (" + e + ") " + new Win32Exception(e).Message);
+                string detail="전송 실패 (" + e + ") " + new Win32Exception(e).Message;
+                // A full message queue rejected DOWN. A failed UP is never safe to retry as a new press.
+                if(down && IsGame && e==1816)throw new TransientInputException(detail);
+                throw new InvalidOperationException(detail);
             }
         }
     }
@@ -284,19 +314,30 @@ namespace KeyWindow
         readonly List<SequenceRun> sequences = new List<SequenceRun>();
         readonly Target target;
         readonly Profile profile;
-        readonly Func<bool> hasGameFocus;
+        Func<bool> hasGameFocus;
+        readonly Func<IntPtr> readForeground;
         internal Func<AimSession> ReadAim { get; set; }
         internal bool UsesMouse {
             get { return slots.Exists(s=>Profile.IsMouse(s.Rule.Key)) ||
                 sequences.Exists(s=>s.Sequence.Steps.Exists(step=>Profile.IsMouse(step.Key))); }
         }
         internal bool ForegroundOnly { get { return hasGameFocus!=null; } }
+        internal Size GameSize { get; set; }
+        internal void CheckGameSize()
+        {
+            GameSize=AimSession.VerifyClient(target,GameSize);
+        }
         internal bool FocusPaused { get; private set; }
         readonly Random timerRandom;
         readonly DeliveryRetry activationRetry=new DeliveryRetry();
         readonly Action<string,bool> reportRetry;
         bool backgroundNotified;
         internal bool RestorePending { get; private set; }
+        internal bool ForegroundPending { get; private set; }
+        long recoverAt;
+        internal bool RecoveryPending { get { return recoverAt!=0; } }
+        internal bool WaitingForWindow { get { return RecoveryPending || ForegroundPending; } }
+        internal string WaitStatus { get { return RecoveryPending ? "자동 복구 대기" : "활성 창 확인 대기"; } }
         bool? lastForeground;
         long? switchingSince;
         public bool Running { get; private set; }
@@ -310,13 +351,16 @@ namespace KeyWindow
         readonly Dictionary<Keys,int> presses = new Dictionary<Keys,int>();
         public int PressCount(Keys key) { int n; return presses.TryGetValue(key,out n) ? n : 0; }
 
-        public Engine(Target t,Profile p,Action<string,bool> reportRetry=null,Func<bool> hasGameFocus=null,Random timerRandom=null)
+        public Engine(Target t,Profile p,Action<string,bool> reportRetry=null,Func<bool> hasGameFocus=null,
+            Random timerRandom=null,Func<IntPtr> readForeground=null)
         {
             target=t;
             profile=p;
             this.timerRandom=timerRandom ?? new Random();
             this.hasGameFocus=hasGameFocus;
             this.reportRetry=reportRetry;
+            this.readForeground=readForeground;
+            if(t.IsGame && readForeground==null)this.readForeground=Target.GetForegroundWindow;
         }
 
         internal void ReportRetry(string detail,bool recovered=false)
@@ -328,6 +372,8 @@ namespace KeyWindow
         {
             if (Running) throw new InvalidOperationException("이미 실행 중입니다.");
             target.ReleasePendingButtons();
+            if(!target.Minimized)GameSize=Size.Empty;
+            CheckGameSize();
             slots.Clear();
             sequences.Clear();
             presses.Clear();
@@ -485,6 +531,21 @@ namespace KeyWindow
             }
         }
 
+        internal void ChangeDisplay(bool direct,long now)
+        {
+            if(direct==ForegroundOnly)return;
+            TickSequences(now,true);
+            foreach(var slot in slots)Release(slot);
+            if(backgroundNotified && !target.EndBackground())
+                throw new InvalidOperationException("화면 모드 전환 중 비활성 알림 전달에 실패했습니다.");
+            backgroundNotified=false;
+            lastForeground=null;
+            switchingSince=null;
+            ForegroundPending=RestorePending=FocusPaused=false;
+            activationRetry.Reset();
+            hasGameFocus=null;
+            if(direct)hasGameFocus=()=>target.Foreground && !target.Minimized && !target.Hidden;
+        }
         internal void WindowRestored()
         {
             // SW_SHOWNOACTIVATE can leave the foreground unchanged while the
@@ -498,18 +559,26 @@ namespace KeyWindow
         internal bool SyncGameWindow(long nowMs, bool waitForAim=false)
         {
             if(ForegroundOnly)return hasGameFocus();
-            if (!target.IsGame) return true;
-            if (target.Hidden) throw new InvalidOperationException("게임 창이 숨겨져 중지했습니다.");
+            if (readForeground==null) return true;
             if (Probing && !profile.Rules.Exists(r=>r.Key==slots[0].Rule.Key)) return true;
-            // GetForegroundWindow can temporarily be null during Alt+Tab.
-            if (target.Switching)
+            // A single snapshot distinguishes a missing foreground from another app.
+            // Keep short Alt+Tab transitions quiet. A longer gap invalidates the
+            // activation cache, even if Windows returns to the same other app.
+            IntPtr front=readForeground();
+            if (front==IntPtr.Zero)
             {
                 if (!switchingSince.HasValue) switchingSince=nowMs;
-                if (nowMs-switchingSince.Value>500) throw new InvalidOperationException("전경 창을 확인할 수 없어 중지했습니다.");
+                long elapsed=nowMs-switchingSince.Value;
+                if(!ForegroundPending && elapsed>=500){
+                    ForegroundPending=true;
+                    lastForeground=null;
+                    activationRetry.Reset();
+                    ReportRetry("전경 창 확인 대기 · "+elapsed+"ms · 입력 일시정지");
+                }
                 return false;
             }
-            switchingSince=null;
-            bool foreground=target.Foreground;
+            if(!ForegroundPending)switchingSince=null;
+            bool foreground=front==target.Window;
             if(foreground)activationRetry.Reset();
             bool restoring=RestorePending && !target.Minimized;
             if (lastForeground==foreground && !restoring) return true;
@@ -534,18 +603,83 @@ namespace KeyWindow
             backgroundNotified=!foreground;
             lastForeground=foreground;
             if(restoring)RestorePending=false;
+            if(ForegroundPending){
+                long elapsed=nowMs-switchingSince.Value;
+                ForegroundPending=false;
+                switchingSince=null;
+                ReportRetry("전경 창 확인 및 입력 동기화 완료 · "+elapsed+"ms",true);
+            }
             return true;
         }
 
+        const int RecoveryInterval=2000;
+        internal void WaitForRecovery(long now,TransientInputException error)
+        {
+            if(!Running || Probing || !target.IsGame || target.Demo || !target.StillOwned)
+                throw new InvalidOperationException(error.Message,error);
+            bool first=!RecoveryPending;
+            recoverAt=now+RecoveryInterval;
+            lastForeground=null;
+            ForegroundPending=false;
+            switchingSince=null;
+            activationRetry.Reset();
+            TickSequences(now,true);
+            foreach(var slot in slots){
+                if(slot.Down && slot.Rule.Hold)slot.Next=now;
+                Release(slot);
+            }
+            if(first)ReportRetry("자동 복구 대기 · "+error.Message+" · 같은 창 응답을 2초마다 확인");
+        }
+        void Recover(long now,bool suspended)
+        {
+            if(!target.StillOwned)throw new InvalidOperationException("복구 중 대상 창이 닫혔거나 소유자가 변경되었습니다.");
+            if(suspended || now<recoverAt)return;
+            recoverAt=now+RecoveryInterval;
+            if(target.Hung || target.Hidden || !target.Valid || target.Switching || target.Minimized)return;
+            if(ForegroundOnly && !hasGameFocus())return;
+            // Check the message loop without sending a test key or moving the cursor.
+            int error;
+            if(!Target.TryNotify(target.Window,0,IntPtr.Zero,IntPtr.Zero,150,out error)){
+                if(error==0 || error==1460)return;
+                throw new InvalidOperationException("자동 복구 응답 확인 실패 · Win32 "+error);
+            }
+            target.CheckAvailable();
+            if(target.Minimized || target.Switching)return;
+            var session=ReadAim==null ? null : ReadAim();
+            if(session!=null && !ForegroundOnly)session.PrepareRecovery();
+            CheckGameSize();
+            if(!ForegroundOnly && AimSession.DetectDisplay(target)!=GameDisplay.Windowed)
+                throw new InvalidOperationException("복구 중 게임 창 모드가 바뀌었습니다. 다시 시작하세요.");
+            if(!SyncGameWindow(now))return;
+            FocusPaused=false;
+            recoverAt=0;
+            ReportRetry("자동 복구 완료 · 같은 창 응답 및 입력 동기화 확인",true);
+        }
         public void Tick(long nowMs, bool paused, bool waitForAim=false, bool suspendAll=false)
         {
             if (!Running) return;
             try
             {
-                if (!target.Valid) throw new InvalidOperationException(target.StillOwned ?
-                    "대상 창 제목을 확인하지 못했습니다." : "대상 창이 닫혔거나 소유자가 변경되었습니다.");
-                if (target.Hung) throw new InvalidOperationException("대상 창이 응답하지 않습니다.");
+                TickInput(nowMs,paused,waitForAim,suspendAll);
+            }
+            catch (Exception e)
+            {
+                try { Stop(); }
+                catch (Exception release) { throw new InvalidOperationException(e.Message + " " + release.Message, e); }
+                throw;
+            }
+        }
+        void TickInput(long nowMs,bool paused,bool waitForAim,bool suspendAll)
+        {
+            try{
+                if(RecoveryPending){
+                    Recover(nowMs,suspendAll);
+                    return;
+                }
+                // Direct play's focus predicate already pauses hidden and minimized windows.
+                target.CheckAvailable(!ForegroundOnly);
                 bool synced=!suspendAll && SyncGameWindow(nowMs,waitForAim);
+                if(!waitForAim)CheckGameSize();
                 FocusPaused=!suspendAll && ForegroundOnly && !synced;
                 if (sequences.Count!=0)
                     TickSequences(nowMs,paused || waitForAim || !synced);
@@ -558,7 +692,7 @@ namespace KeyWindow
                     }
                     return;
                 }
-                if (waitForAim || activationRetry.Count>0)
+                if (waitForAim || ForegroundPending || activationRetry.Count>0)
                 {
                     // Do not re-arm a held skill before the target point is ready.
                     foreach (Slot s in slots)
@@ -607,13 +741,7 @@ namespace KeyWindow
                     }
                     else s.Next=nowMs+r.Interval;
                 }
-            }
-            catch (Exception e)
-            {
-                try { Stop(); }
-                catch (Exception release) { throw new InvalidOperationException(e.Message + " " + release.Message, e); }
-                throw;
-            }
+            }catch(TransientInputException e){WaitForRecovery(nowMs,e);}
         }
 
         public void Stop()
@@ -636,6 +764,8 @@ namespace KeyWindow
             }
             lastForeground=null;
             RestorePending=false;
+            ForegroundPending=false;
+            recoverAt=0;
             activationRetry.Reset();
             switchingSince=null;
             bool restored=!backgroundNotified || target.EndBackground();

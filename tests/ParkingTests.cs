@@ -19,6 +19,7 @@ namespace KeyWindow
         [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
         [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr window,uint command);
         [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr window,IntPtr after,int x,int y,int w,int h,uint flags);
+        [DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
 
         // A real captioned window is needed to check positions. Never activate it or
         // let it receive clicks, even when it covers another window during a test.
@@ -27,6 +28,17 @@ namespace KeyWindow
             internal bool ReceivedFocus;
             internal int Presses;
             internal int Activations,FourDowns,FourUps,AcceptedFours,AcceptedRepeats;
+            internal int AdjustMoves;
+            internal bool ChangeSize;
+            internal bool BlockNextMove;
+            internal bool MaximizeDuringActivation;
+            [StructLayout(LayoutKind.Sequential)]
+            struct WindowPos
+            {
+                public IntPtr handle,after;
+                public int x,y,width,height;
+                public uint flags;
+            }
             bool accepting;
             internal PrivateGame()
             {
@@ -48,6 +60,21 @@ namespace KeyWindow
             }
             protected override void WndProc(ref Message m)
             {
+                if(m.Msg==0x46 && AdjustMoves>0){ // WM_WINDOWPOSCHANGING, private window only
+                    var pos=(WindowPos)Marshal.PtrToStructure(m.LParam,typeof(WindowPos));
+                    if((pos.flags&2)==0){
+                        AdjustMoves--;
+                        pos.x+=17;
+                        pos.y-=9;
+                        if(BlockNextMove){pos.flags|=2u;BlockNextMove=false;}
+                        if(ChangeSize){
+                            pos.width=Width+32;
+                            pos.height=Height+20;
+                            pos.flags&=~1u;
+                        }
+                        Marshal.StructureToPtr(pos,m.LParam,false);
+                    }
+                }
                 if(m.Msg==7)ReceivedFocus=true;
                 // Model a game that loses skill input on minimize. A background
                 // activation must arrive after restoration before keys count again.
@@ -55,6 +82,10 @@ namespace KeyWindow
                 if(m.Msg==6){
                     accepting=(m.WParam.ToInt64()&0xffff)==1 && !IsIconic(m.HWnd);
                     if(accepting)Activations++;
+                    if(accepting && MaximizeDuringActivation){
+                        MaximizeDuringActivation=false;
+                        SetWindowLong(m.HWnd,-16,GetWindowLong(m.HWnd,-16)|0x01000000);
+                    }
                 }
                 if(m.Msg==0x100){
                     Presses++;
@@ -250,7 +281,7 @@ namespace KeyWindow
                 var toggle=Field<Button>(f,"parkToggle");
                 Field<CheckBox>(f,"autoPark").Checked=true;
                 Click(Field<Button>(f,"run"));
-                var aim=AimSession.FromPoint(target,new Point(1830,1030),new Size(1920,1080));
+                var aim=AimSession.FromPoint(target,new Point(60,30),Field<Engine>(f,"engine").GameSize);
                 typeof(MainForm).GetField("aim",Private).SetValue(f,aim);
                 Sample(f,1000,false);
                 Check(!Outside(game) && game.Bounds==home && !aim.Delivered && !toggle.Enabled,
@@ -263,6 +294,10 @@ namespace KeyWindow
                 Sample(f,1400,false);
                 Check(Outside(game) && !aim.Waiting && toggle.Text=="복구" && toggle.Enabled,
                     "Parking after aim delivery leaves the input engine unblocked");
+                // Exercise four-digit label widths independently of the real receiver geometry.
+                var display=AimSession.FromPoint(target,new Point(1830,1030),new Size(1920,1080));
+                typeof(AimSession).GetProperty("Updates").GetSetMethod(true).Invoke(display,new object[]{128});
+                typeof(MainForm).GetField("aim",Private).SetValue(f,display);
                 var meter=Field<Label>(f,"meter");
                 foreach(bool edited in new[]{false,true}){
                     typeof(MainForm).GetField("dirty",Private).SetValue(f,edited);
@@ -271,6 +306,7 @@ namespace KeyWindow
                         meter.Text.Contains("좌표 전달 128회") && TextRenderer.MeasureText(meter.Text,meter.Font).Width<=meter.Width,
                         "The parked status fits the full aim count with unsaved changes = "+edited);
                 }
+                typeof(MainForm).GetField("aim",Private).SetValue(f,aim);
                 typeof(MainForm).GetMethod("Fail",Private).Invoke(f,new object[]{new InvalidOperationException("test")});
                 Check(!Outside(game) && game.Bounds==home && Field<Target>(f,"target")==target,
                     "A transient error restores the parked game and keeps its binding");
@@ -613,6 +649,364 @@ namespace KeyWindow
                     "Stable background ticks never duplicate activation or D4 release and re-press after "+method);
             }
         }
+        static object AimCall(AimSession aim,string name,params object[] args)
+        {
+            return typeof(AimSession).GetMethod(name,Private).Invoke(aim,args);
+        }
+        static void ShiftedAim()
+        {
+            var oldDpi=SetThreadDpiAwarenessContext(new IntPtr(-4));
+            try{
+                using(var game=new PrivateGame()){
+                    game.Show();
+                    Application.DoEvents();
+                    var target=GameTarget(game);
+                    var home=game.Bounds;
+                    var point=new Point(75,60);
+                    var size=game.ClientSize;
+                    var cursor=game.PointToScreen(point)+new Size(80,70);
+                    var log=new System.Collections.Generic.List<string>();
+                    var engine=new Engine(target,TestProfiles.WithRules(),(text,ok)=>log.Add(text));
+                    engine.Start(0);
+                    var aim=AimSession.FromPoint(target,point,size);
+                    try{
+                        aim.Log=(action,detail)=>{if(action=="조준 환경")game.Left+=28;};
+                        Check(!(bool)AimCall(aim,"BeginMove",cursor) && game.Left==home.Left+28 &&
+                            !aim.Waiting && engine.Running,"A move during logging invalidates the snapshot without stopping input");
+                        home=game.Bounds;
+                        aim.Log=(action,detail)=>log.Add("["+action+"] "+detail);
+                        var dpi=typeof(AimSession).GetField("initialDpi",Private);
+                        uint windowDpi=(uint)dpi.GetValue(aim);
+                        foreach(bool resize in new[]{false,true}){
+                            Check((bool)AimCall(aim,"BeginMove",cursor),"The latest user position becomes the restore point");
+                            game.AdjustMoves=1;
+                            game.ChangeSize=resize;
+                            if(resize)dpi.SetValue(aim,windowDpi==96u ? 144u : 96u);
+                            Check(!(bool)AimCall(aim,"PositionAt",cursor) && aim.Waiting &&
+                                !aim.Delivered && aim.Updates==0 && !game.ReceivedFocus,
+                                "A shifted private window never counts a transfer, size drift = "+resize);
+                            Check((bool)AimCall(aim,"CorrectFrame") && game.PointToScreen(point)==cursor &&
+                                game.ClientSize==size,"Measured frame correction restores the exact client point and size");
+                            aim.Restore();
+                            Check(game.Bounds==home && !aim.Waiting && !aim.Delivered && !game.ReceivedFocus,
+                                "Restoration after correction preserves the original bounds without activating the target");
+                        }
+                        Check(log.Exists(s=>s.Contains("[조준 환경]") && s.Contains("커서 화면") &&
+                                s.Contains(((windowDpi*100+48)/96)+"% ("+windowDpi+" DPI)") && s.Contains("창 DPI "+windowDpi)) &&
+                            log.Exists(s=>s.Contains("[조준 이동]") && s.Contains("위치·크기 불일치") &&
+                                s.Contains("요청 창") && s.Contains("실제 영역")) &&
+                            log.Exists(s=>s.Contains("[조준 보정]") && s.Contains(" · 일치 · ")) &&
+                            log.Exists(s=>s.Contains("[조준 복원]") && s.Contains("복원 창") && s.Contains("실제 영역")),
+                            "Position diagnostics show monitor, DPI, movement mismatch, correction and restoration");
+                        game.ChangeSize=false;
+                        for(int i=1;i<=4;i++){
+                            AimCall(aim,"BeginMove",cursor);
+                            game.AdjustMoves=2;
+                            Check(!(bool)AimCall(aim,"PositionAt",cursor) && !(bool)AimCall(aim,"CorrectFrame"),
+                                "Persistent position clamp does not pass alignment");
+                            typeof(AimSession).GetField("sent",Private).SetValue(aim,2);
+                            AimCall(aim,"PositionFailed",i*2000L,GetForegroundWindow(),cursor,engine);
+                            engine.Tick(i*2000L,false,aim.Waiting);
+                            Check(game.Bounds==home && !aim.Delivered && !aim.Waiting && aim.Updates==0 &&
+                                (int)typeof(AimSession).GetField("sent",Private).GetValue(aim)==0 && engine.Running &&
+                                engine.FourHeld && aim.PositionStatus==(i==4 ? "조준 보류" : "조준 재시도"),
+                                "A rejected move restores the target, clears partial transfers and keeps keys running");
+                        }
+                        aim.ResetAfterMinimize();
+                        Check(aim.PositionStatus=="" && !aim.Delivered,"Position deferral clears on a fresh delivery cycle");
+                        AimCall(aim,"BeginMove",cursor);
+                        AimCall(aim,"PositionAt",cursor);
+                        game.Left+=13;
+                        Check(!(bool)AimCall(aim,"StillAligned",9000L,GetForegroundWindow(),cursor,engine) &&
+                            game.Bounds==home && engine.Running && !aim.Delivered && aim.Updates==0,
+                            "A late position shift discards partial delivery and keeps input running");
+
+                        AimCall(aim,"BeginMove",cursor);
+                        AimCall(aim,"PositionAt",cursor);
+                        game.AdjustMoves=2;
+                        bool failed=false;
+                        try{aim.Restore();}
+                        catch(InvalidOperationException e){
+                            failed=e.Message.Contains("복구 실패") && e.Message.Contains("실제 영역");
+                        }
+                        Check(failed && !aim.Delivered && aim.Waiting,"Unverified restoration remains an error with measured bounds");
+                        aim.Restore();
+                        AimCall(aim,"BeginMove",cursor);
+                        AimCall(aim,"PositionAt",cursor);
+                        typeof(AimSession).GetField("sent",Private).SetValue(aim,4);
+                        aim.Log=(action,detail)=>{if(action=="조준 복원")game.Width+=15;};
+                        failed=false;
+                        try{AimCall(aim,"CompleteMove",engine);}
+                        catch(TargetInvocationException e){failed=e.InnerException.Message.Contains("게임 영역 크기 변경");}
+                        Check(failed && !aim.Delivered && aim.Updates==0 && !game.ReceivedFocus,
+                            "A resize during restoration cannot count or enable automatic parking");
+                    }finally{aim.Restore();engine.Stop();}
+                }
+            }finally{SetThreadDpiAwarenessContext(oldDpi);}
+        }
+        static void MissingForeground()
+        {
+            using(var game=new PrivateGame())
+            using(var form=new MainForm()){
+                Field<Timer>(form,"timer").Stop();
+                game.Show();
+                Application.DoEvents();
+                var target=GameTarget(game);
+                Bind(form,target);
+                var front=GetForegroundWindow();
+                var engine=new Engine(target,TestProfiles.WithRules(),readForeground:()=>front);
+                typeof(MainForm).GetField("engine",Private).SetValue(form,engine);
+                engine.Start(0);
+                Application.DoEvents();
+                int active=game.Activations;
+                Check(active>0 && game.AcceptedFours==1,"Initial private background activation and hold");
+                front=IntPtr.Zero;
+                Sample(form,10,false);
+                Sample(form,510,false);
+                Field<CheckBox>(form,"autoPark").Checked=true;
+                Sample(form,3000,false);
+                Check(engine.ForegroundPending && !engine.FourHeld && game.FourUps==1 && !Outside(game) &&
+                    Field<Label>(form,"meter").Text.Contains("활성 창 확인 대기") &&
+                    (string)typeof(MainForm).GetMethod("TrayState",Private).Invoke(form,null)=="활성 창 확인 대기",
+                    "Waiting releases keys once, reports the reason and blocks automatic parking");
+                Field<CheckBox>(form,"autoPark").Checked=false;
+                front=GetForegroundWindow();
+                Sample(form,3100,false);
+                Sample(form,3200,false);
+                Check(!engine.ForegroundPending && game.Activations==active+1 && game.AcceptedFours==2 &&
+                    engine.FourHeld && !game.ReceivedFocus,"Returning to another app re-arms background input exactly once");
+                Click(Field<Button>(form,"run"));
+            }
+        }
+        static void AutomaticRecovery()
+        {
+            var context=SetThreadDpiAwarenessContext(new IntPtr(-4));
+            try{
+                using(var game=new PrivateGame())
+                using(var form=new MainForm()){
+                    Field<Timer>(form,"timer").Stop();
+                    game.Show();
+                    Application.DoEvents();
+                    var target=GameTarget(game);
+                    Bind(form,target);
+                    var home=game.Bounds;
+                    var run=Field<Button>(form,"run");
+                    Click(run);
+                    var engine=Field<Engine>(form,"engine");
+                    var seq=new KeySequence{Slot=1,Trigger=Keys.F5,Steps={
+                        new SequenceStep{Key=Keys.A,WaitMs=700},new SequenceStep{Key=Keys.B,WaitMs=100}}};
+                    engine.StartSequence(seq,10);
+                    Sample(form,10,false);
+                    Sample(form,200,false);
+                    var aim=AimSession.FromPoint(target,new Point(60,30),game.ClientSize);
+                    typeof(MainForm).GetField("aim",Private).SetValue(form,aim);
+                    var cursor=game.PointToScreen(new Point(150,120));
+                    AimCall(aim,"BeginMove",cursor);
+                    AimCall(aim,"PositionAt",cursor);
+                    typeof(AimSession).GetField("sent",Private).SetValue(aim,2);
+                    int count=engine.Count;
+                    int activations=game.Activations;
+                    string title=game.Text;
+                    game.Text="temporarily unavailable";
+                    Sample(form,300,false);
+                    Sample(form,2300,false);
+                    var progress=engine.Progress(seq,2300).Value;
+                    Check(engine.Running && engine.RecoveryPending && engine.Count==count && !engine.FourHeld &&
+                        progress.Paused && progress.RemainingMs==600 && game.Bounds!=home &&
+                        Field<Label>(form,"meter").Text.Contains("자동 복구 대기"),
+                        "A title change mid-aim suspends the same run, preserving its sequence and restore point");
+                    game.Text=title;
+                    var pause=typeof(MainForm).GetMethod("ToggleTrayPause",Private);
+                    pause.Invoke(form,new object[]{2400L});
+                    Sample(form,6000,false);
+                    Check(engine.RecoveryPending && game.Activations==activations && engine.Count==count,
+                        "Tray pause prevents automatic recovery after the game responds");
+                    pause.Invoke(form,new object[]{6100L});
+                    Sample(form,6200,false);
+                    Check(!engine.WaitingForWindow && game.Bounds==home && !aim.Delivered && aim.Updates==0 &&
+                        !aim.Waiting && game.Activations==activations+1 && !game.ReceivedFocus && engine.Count==count &&
+                        Field<string>(form,"lastRecovery").Contains("자동 복구 완료"),
+                        "Automatic recovery verifies restoration and reactivates once before issuing new input");
+                    engine.Tick(6300,false);
+                    Application.DoEvents();
+                    Check(engine==Field<Engine>(form,"engine") && engine.FourHeld && game.AcceptedFours==2 &&
+                        engine.Progress(seq,6300).Value.RemainingMs==600 && engine.PressCount(Keys.A)==1,
+                        "Recovery resumes the hold and remaining wait without replaying a completed step");
+
+                    game.Hide();
+                    Sample(form,6400,false);
+                    Check(engine.RecoveryPending && !engine.FourHeld,"A hidden game pauses without sending fresh input");
+                    Click(run);
+                    game.Show();
+                    Sample(form,9800,false);
+                    Check(!engine.Running && !engine.WaitingForWindow && !game.ReceivedFocus && !Field<Engine>(form,"engine").Running,
+                        "A manual stop cancels recovery even after the same game returns");
+                }
+            }finally{SetThreadDpiAwarenessContext(context);}
+        }
+        enum ResizeCase { Button, DeliveredAim, SequenceOnly, Parked, ExternalRestore, Maximize }
+        static void ResizeDuringRun()
+        {
+            var context=SetThreadDpiAwarenessContext(new IntPtr(-4));
+            try{
+                foreach(ResizeCase scenario in Enum.GetValues(typeof(ResizeCase)))
+                using(var game=new PrivateGame())
+                using(var form=new MainForm()){
+                    Field<Timer>(form,"timer").Stop();
+                    game.Show();
+                    Application.DoEvents();
+                    var target=GameTarget(game);
+                    Bind(form,target);
+                    Field<CheckBox>(form,"autoPark").Checked=false;
+                    bool sequence=scenario==ResizeCase.SequenceOnly;
+                    if(sequence){
+                        // Enter the same start path without activating the game to press F5.
+                        var profile=Field<Profile>(form,"profile");
+                        profile.MinPress=profile.MaxPress=100;
+                        var seq=new KeySequence{Slot=1,Trigger=Keys.F5,Steps={
+                            new SequenceStep{Key=Keys.D4,WaitMs=100}}};
+                        var single=(Engine)typeof(MainForm).GetMethod("CreateEngine",Private)
+                            .Invoke(form,new object[]{GameDisplay.Windowed});
+                        typeof(MainForm).GetField("engine",Private).SetValue(form,single);
+                        single.StartSequence(seq,1000);
+                        typeof(MainForm).GetMethod("RunStarted",Private).Invoke(form,new object[]{1000L});
+                    }else Click(Field<Button>(form,"run"));
+                    var engine=Field<Engine>(form,"engine");
+                    var schedule=Field<StopSchedule>(form,"schedule");
+                    schedule.After(1000,1);
+                    var size=game.ClientSize;
+                    if(scenario==ResizeCase.DeliveredAim){
+                        var aim=AimSession.FromPoint(target,new Point(80,60),size);
+                        var transfer=(AimSchedule)typeof(AimSession).GetField("schedule",Private).GetValue(aim);
+                        transfer.CanTransfer(0,false,false,IntPtr.Zero);
+                        transfer.Delivered();
+                        typeof(MainForm).GetField("aim",Private).SetValue(form,aim);
+                    }
+                    var home=game.Bounds;
+                    home.Offset(18,12);
+                    game.Location=home.Location;
+                    Sample(form,1010,false);
+                    var saved=Field<AimSession>(form,"aim");
+                    Check(game.Bounds==home && game.ClientSize==size && engine.Running && schedule.Armed &&
+                        engine.SequenceOnly==sequence && game.FourDowns==game.FourUps+1 &&
+                        (scenario==ResizeCase.DeliveredAim ? saved!=null && saved.Delivered : saved==null),
+                        "A position-only change preserves input and the schedule in "+scenario);
+
+                    if(scenario==ResizeCase.Parked || scenario==ResizeCase.ExternalRestore){
+                        Click(Field<Button>(form,"parkToggle"));
+                        Check(Outside(game) && game.ClientSize==size,"Off-screen resize setup for "+scenario);
+                    }
+                    int presses=game.Presses;
+                    var bounds=scenario==ResizeCase.ExternalRestore ? home : game.Bounds;
+                    var style=GetWindowLong(game.Handle,-16);
+                    try{
+                        // Resize only this private receiver. External restoration moves it back in the same call.
+                        if(!SetWindowPos(game.Handle,IntPtr.Zero,bounds.Left,bounds.Top,bounds.Width+40,bounds.Height+24,0x214) ||
+                            game.ClientSize==size)throw new Exception("Failed to resize private receiver in "+scenario);
+                        if(scenario==ResizeCase.Maximize)SetWindowLong(game.Handle,-16,style|0x01000000);
+                        Sample(form,1020,false);
+                        Check(!engine.Running && !engine.WaitingForWindow && !engine.FourHeld && engine.SequenceCount==0 &&
+                            game.FourUps==game.FourDowns && game.Presses==presses && !schedule.Armed &&
+                            !Outside(game) && Field<AimSession>(form,"aim")==null && Field<Target>(form,"target")==target &&
+                            (Field<string>(form,"lastStop") ?? "").Contains("크기"),
+                            "A client resize stops input, releases D4, cancels the schedule and leaves the game visible in "+scenario);
+                    }finally{
+                        if(scenario==ResizeCase.Maximize)SetWindowLong(game.Handle,-16,style);
+                    }
+                    game.Bounds=home;
+                    Sample(form,5000,false);
+                    Sample(form,62000,false);
+                    Sample(form,63000,false);
+                    var current=Field<Engine>(form,"engine");
+                    Check((current==null || !current.Running) && game.Presses==presses && !game.ReceivedFocus,
+                        "Restoring the original size never restarts input or sends the cancelled return in "+scenario);
+                }
+            }finally{SetThreadDpiAwarenessContext(context);}
+        }
+        static void SetDisplayStyle(PrivateGame game,Target target,int style,Size client)
+        {
+            SetWindowLong(game.Handle,-16,style);
+            if(!SetWindowPos(game.Handle,IntPtr.Zero,0,0,0,0,0x237))
+                throw new Exception("Could not refresh the private window style");
+            // Removing WS_CAPTION may expand the client. Keep its physical
+            // dimensions fixed so we exercise a pure display-mode transition.
+            var current=AimSession.VerifyClient(target,Size.Empty);
+            if(current!=client){
+                var outer=game.Size+client-current;
+                if(!SetWindowPos(game.Handle,IntPtr.Zero,0,0,outer.Width,outer.Height,0x216))
+                    throw new Exception("Could not update the private test frame");
+            }
+            AimSession.VerifyClient(target,client);
+        }
+        static void DisplayChanges()
+        {
+            var previous=SetThreadDpiAwarenessContext(new IntPtr(-4));
+            try{DisplayChangesInPixels();}
+            finally{SetThreadDpiAwarenessContext(previous);}
+        }
+        static void DisplayChangesInPixels()
+        {
+            using(var game=new PrivateGame())
+            using(var form=new MainForm()){
+                Field<Timer>(form,"timer").Stop();
+                game.Show();
+                Application.DoEvents();
+                var target=GameTarget(game);
+                Bind(form,target);
+                var run=Field<Button>(form,"run");
+                Click(run);
+                var engine=Field<Engine>(form,"engine");
+                var held=engine.FourCount;
+                var style=GetWindowLong(game.Handle,-16);
+                // Change only the style bits. No desktop or real monitor setting changes.
+                foreach(int flag in new[]{0x01000000,0x00C00000}){
+                    try{
+                        bool maximized=flag==0x01000000;
+                        SetDisplayStyle(game,target,maximized ? style|flag : style&~flag,engine.GameSize);
+                        Sample(form,held*1000,false);
+                        int presses=game.Presses;
+                        Sample(form,held*1000+100,false);
+                        Check(engine.Running && engine.ForegroundOnly && engine.FocusPaused && !engine.FourHeld &&
+                            game.Presses==presses && Field<GameDisplay>(form,"runDisplay")==
+                            (maximized ? GameDisplay.Maximized : GameDisplay.FullScreen),
+                            "An unchanged client entering direct play pauses all background input, maximized = "+maximized);
+                    }finally{SetDisplayStyle(game,target,style,engine.GameSize);}
+                    Sample(form,held*1000+200,false);
+                    Sample(form,held*1000+300,false);
+                    held++;
+                    Check(engine.Running && !engine.ForegroundOnly && engine.FourHeld && engine.FourCount==held &&
+                        !game.ReceivedFocus,"Windowed mode resumes the existing run once without taking focus");
+                }
+                var home=game.Bounds;
+                game.AdjustMoves=1;
+                game.BlockNextMove=true;
+                Field<CheckBox>(form,"autoPark").Checked=true;
+                Sample(form,4100,false);
+                Sample(form,4200,false);
+                Check(!Outside(game) && game.Bounds==home && engine.Running && engine.FourHeld &&
+                    Field<string>(form,"parkingError")!=null,"A constrained parking move restores the client and defers only parking");
+                Field<CheckBox>(form,"autoPark").Checked=false;
+                int previousPresses=game.Presses;
+                game.MaximizeDuringActivation=true;
+                engine.WindowRestored();
+                try{
+                    Sample(form,5000,false);
+                    Sample(form,5100,false);
+                    Check(engine.ForegroundOnly && engine.FocusPaused && !engine.FourHeld && game.Presses==previousPresses,
+                        "A mode change inside WM_ACTIVATE blocks background input before the next sample");
+                }finally{SetDisplayStyle(game,target,style,engine.GameSize);}
+                Sample(form,5200,false);
+                Click(Field<Button>(form,"parkToggle"));
+                Check(Outside(game),"Off-screen mode change starts parked");
+                try{
+                    SetDisplayStyle(game,target,style&~0x00C00000,engine.GameSize);
+                    Sample(form,5300,false);
+                    Check(!Outside(game) && engine.Running && engine.ForegroundOnly && engine.FocusPaused &&
+                        !engine.FourHeld,"An off-screen game switching to borderless mode is restored and paused");
+                }finally{SetDisplayStyle(game,target,style,engine.GameSize);}
+                Click(run);
+            }
+        }
         static void InterruptedAim()
         {
             using(var game=new PrivateGame())
@@ -755,6 +1149,11 @@ namespace KeyWindow
                 RestoreAboveCover(false,true);
                 NativeRestoreRearms(true);
                 NativeRestoreRearms(false);
+                ShiftedAim();
+                MissingForeground();
+                AutomaticRecovery();
+                ResizeDuringRun();
+                DisplayChanges();
                 InterruptedAim();
                 return 0;
             }catch(Exception ex){Console.Error.WriteLine(ex);return 1;}
