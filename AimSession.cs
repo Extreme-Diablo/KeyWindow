@@ -112,6 +112,40 @@ namespace KeyWindow
             if(!ClientToScreen(w,ref p))throw new InvalidOperationException("게임 화면 위치를 확인하지 못했습니다.");
             return p;
         }
+        // Only read the desktop cursor for direct play. Background clicks use
+        // the saved client point even when the window has been moved off screen.
+        internal static Point? ButtonPoint(Target t,AimSession saved)
+        {
+            // The in-process WinForms receiver uses the helper's logical units.
+            if(t.Demo){
+                var size=SizeOf(t.Window);
+                return new Point(size.Width/2,size.Height/2);
+            }
+            if(!t.Foreground && saved==null)return null;
+            var dpi=EnterPixels();
+            try{
+                if(!t.Foreground){
+                    if(saved==null || saved.target!=t || t.Switching)return null;
+                    if(!t.Minimized && SizeOf(t.Window)!=saved.clientSize)return null;
+                    return saved.aim;
+                }
+                return CursorPoint(t);
+            }finally{SetThreadDpiAwarenessContext(dpi);}
+        }
+        static Point? CursorPoint(Target t)
+        {
+            Point cursor;
+            if(t.Minimized || !GetCursorPos(out cursor) || GetAncestor(WindowFromPoint(cursor),2)!=t.Window)return null;
+            Point point=cursor-(Size)Origin(t.Window);
+            if(!new Rectangle(Point.Empty,SizeOf(t.Window)).Contains(point) || !t.Foreground)return null;
+            return point;
+        }
+        internal static bool CursorInTarget(Target t)
+        {
+            var dpi=EnterPixels();
+            try{return CursorPoint(t).HasValue;}
+            finally{SetThreadDpiAwarenessContext(dpi);}
+        }
         const int Caption=0x00C00000;
         internal static GameDisplay DetectDisplay(Target t)
         {

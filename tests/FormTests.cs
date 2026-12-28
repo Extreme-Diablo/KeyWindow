@@ -35,11 +35,72 @@ namespace KeyWindow
             m.SampleControls(fg,k=>keys.Contains(k),time);
             Application.DoEvents();
         }
+        static void MouseDown(KeyField field,MouseButtons button,int x=5)
+        {
+            typeof(KeyField).GetMethod("OnMouseDown",Private).Invoke(field,new object[]{new MouseEventArgs(button,1,x,5,0)});
+        }
         static void Assign(KeyField field,Keys key)
         {
-            typeof(KeyField).GetMethod("OnMouseDown",Private).Invoke(field,new object[]{new MouseEventArgs(MouseButtons.Left,1,5,5,0)});
+            MouseDown(field,MouseButtons.Left);
             var msg=Message.Create(field.Handle,0x100,new IntPtr((int)key),new IntPtr(1));
             if(!field.PreProcessMessage(ref msg))throw new Exception("Key not handled "+key);
+        }
+        static void TestMouseFields()
+        {
+            using(var host=new Form()){
+                var field=new KeyField(host,"마우스",0,0,120,30);
+                var target=Target.ForTest(field.Handle);
+                foreach(var button in new[]{Keys.LButton,Keys.RButton,Keys.MButton,Keys.XButton1,Keys.XButton2}){
+                    field.Value=Keys.None;
+                    target.Post(Keys.LButton,true);
+                    target.Post(Keys.LButton,false);
+                    target.Post(button,true);
+                    target.Post(button,false);
+                    Application.DoEvents();
+                    Expect(field.Value==button && !target.Foreground,
+                        "WinForms handles both clicks in the key field for "+Profile.KeyName(button));
+                }
+            }
+            using(var m=new MainForm()){
+                Get<Timer>(m,"timer").Stop();
+                var field=Get<RuleRow[]>(m,"rules")[0].Key;
+                MouseDown(field,MouseButtons.XButton1);
+                MouseDown(field,MouseButtons.Left);
+                MouseDown(field,MouseButtons.Middle,-1);
+                Expect(field.Value==Keys.None && !Get<bool>(m,"dirty"),"Arming and clicks outside the key field do not assign a button");
+                MouseDown(field,MouseButtons.Right);
+                Expect(field.Value==Keys.RButton && field.Text=="RMB" && m.ReadEditor().Rules.Single().Key==Keys.RButton,
+                    "Right click in an armed action field binds RMB");
+                var start=Get<KeyField>(m,"start");
+                MouseDown(start,MouseButtons.Left);
+                MouseDown(start,MouseButtons.Right);
+                Expect(start.Value==Keys.F1 && Get<Label>(m,"meter").Text.Contains("중복"),
+                    "A duplicate mouse button is rejected without clearing the previous key");
+                MouseDown(field,MouseButtons.Right);
+                Expect(field.Value==Keys.None,"Right click outside capture mode still clears an assignment");
+                MouseDown(field,MouseButtons.Left);
+                MouseDown(field,MouseButtons.Left);
+                Expect(field.Value==Keys.LButton,"A second left click binds LMB");
+                MouseDown(field,MouseButtons.Left,field.Width-1);
+                Expect(field.Value==Keys.None,"The clear icon removes a mouse assignment without arming the field");
+                MouseDown(field,MouseButtons.Left);
+                typeof(KeyField).GetMethod("OnLostFocus",Private).Invoke(field,new object[]{EventArgs.Empty});
+                MouseDown(field,MouseButtons.Middle);
+                Expect(field.Value==Keys.None,"Losing focus cancels mouse capture");
+            }
+            using(var d=new SequenceDialog(1,Keys.None,new List<SequenceStep>())){
+                var fields=Get<Panel>(d,"rows").Controls.OfType<KeyField>().OrderBy(c=>c.Top).ToArray();
+                var trigger=Get<KeyField>(d,"trigger");
+                MouseDown(trigger,MouseButtons.Left);
+                MouseDown(trigger,MouseButtons.Middle);
+                MouseDown(fields[0],MouseButtons.Left);
+                MouseDown(fields[0],MouseButtons.XButton1);
+                MouseDown(fields[1],MouseButtons.Left);
+                MouseDown(fields[1],MouseButtons.XButton2);
+                var sequence=d.ReadSequence();
+                Expect(sequence.Trigger==Keys.MButton && sequence.Steps.Select(s=>s.Key).SequenceEqual(new[]{Keys.XButton1,Keys.XButton2}),
+                    "The sequence editor accepts a middle button trigger and both side buttons as steps");
+            }
         }
         static string Held(ReceiverForm r){return Get<Label>(r,"held").Text;}
         static void RejectDuplicate(KeyField field,Keys key,Label notice,string description)
@@ -278,6 +339,13 @@ namespace KeyWindow
                 if(File.Exists(example)){
                     var loaded=Profile.Read(example);
                     m.Display(loaded,example);
+                    var mixed=loaded.Sequences.Single(s=>s.Trigger==Keys.F5);
+                    using(var dialog=new SequenceDialog(mixed.Slot,mixed.Trigger,mixed.Steps)){
+                        var keys=dialog.ReadSequence().Steps;
+                        Expect(keys[2].Key==Keys.MButton && keys[7].Key==Keys.RButton,
+                            "The F5 editor shows MMB and RMB in the bundled example");
+                        Draw(dialog,"sequence-mouse");
+                    }
                     var sequence=loaded.Sequences.Single(s=>s.Trigger==Keys.F7);
                     using(var dialog=new SequenceDialog(sequence.Slot,sequence.Trigger,sequence.Steps)){
                         Draw(dialog,"sequence-long");
@@ -430,6 +498,7 @@ namespace KeyWindow
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
                 RunTests();
+                TestMouseFields();
                 TestExtraStartsAndDuplicates();
                 TestStyles();
                 TestOptionRepaint();

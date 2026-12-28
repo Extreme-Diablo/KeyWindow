@@ -302,13 +302,13 @@ namespace KeyWindow
             Check(reversed.AutoPark && reversed.NativeMinimize && reversed.Style==AppStyle.System,
                 "Recognize an explicit system style and both flags in reverse order");
             Check(reversed.ReturnKey==Keys.T,"Existing state files default to T for a scheduled town return");
-            foreach(Keys key in new[]{Keys.None,Keys.F8,Keys.T,Keys.D3,Keys.RControlKey,Keys.OemQuestion}){
+            foreach(Keys key in new[]{Keys.None,Keys.F8,Keys.T,Keys.D3,Keys.RControlKey,Keys.OemQuestion,Keys.LButton,Keys.XButton2}){
                 reversed.ReturnKey=key;
                 reversed.Save(state);
                 Check(WindowSession.Read(state).ReturnKey==key,"Remember scheduled return key "+key);
             }
             foreach(var extra in new[]{
-                new[]{"ReturnKey=T","ReturnKey=Off"},new[]{"ReturnKey="},new[]{"ReturnKey=VK_LBUTTON"},
+                new[]{"ReturnKey=T","ReturnKey=Off"},new[]{"ReturnKey="},new[]{"ReturnKey=VK_XBUTTON3"},
                 new[]{"Style=System","Style=Light"},new[]{"Style=Dark","Style=Dark"},new[]{"Style="},
                 new[]{"Style=1"},new[]{"Style=Unknown"},new[]{"AutoPark=1","NativeMinimize=1","Style=Dark","Style=System"},
                 new[]{"AutoPark=1","AutoPark=1"},new[]{"NativeMinimize=1","NativeMinimize=1"},

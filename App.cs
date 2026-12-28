@@ -203,10 +203,12 @@ namespace KeyWindow
         }
         protected override void WndProc(ref Message m)
         {
-            if ((m.Msg==0x100 || m.Msg==0x101) && held!=null)
+            var button=MouseMessage.Decode(m);
+            if ((m.Msg==0x100 || m.Msg==0x101 || button!=null) && held!=null)
             {
-                Keys key=(Keys)m.WParam.ToInt32();
-                if (m.Msg==0x100) {
+                Keys key=button==null ? (Keys)m.WParam.ToInt32() : button.Key;
+                bool down=button==null ? m.Msg==0x100 : m.Msg==button.Down;
+                if (down) {
                     pressed.Add(key); hits++;
                     if(history.Count==8)history.Dequeue();
                     history.Enqueue(key);
@@ -214,8 +216,8 @@ namespace KeyWindow
                 } else pressed.Remove(key);
                 held.Text=pressed.Count==0 ? "—" : string.Join("   ", pressed.OrderBy(k=>k).Select(KeyName));
                 count.Text="누름  "+hits+"회";
-                last.Text=DateTime.Now.ToString("HH:mm:ss.fff")+"     "+KeyName(key)+(m.Msg==0x100 ? "  누름" : "  뗌");
-                m.Result=IntPtr.Zero;
+                last.Text=DateTime.Now.ToString("HH:mm:ss.fff")+"     "+KeyName(key)+(down ? "  누름" : "  뗌");
+                m.Result=button!=null && button.Identifier!=0 ? new IntPtr(1) : IntPtr.Zero;
                 return;
             }
             base.WndProc(ref m);
@@ -420,7 +422,25 @@ namespace KeyWindow
             base.OnHandleDestroyed(e);
         }
         [DllImport("user32.dll")] static extern short GetAsyncKeyState(int vkey);
-        static bool Held(Keys k){return GetAsyncKeyState((int)k)<0;}
+        readonly HashSet<Keys> ignoredButtons=new HashSet<Keys>();
+        internal bool SampleButton(Keys key,bool down,bool inside)
+        {
+            // A drag across the client edge must never appear to be a new click.
+            if(!down){ignoredButtons.Remove(key);return false;}
+            if(!inside || !sampled || !previousForeground)ignoredButtons.Add(key);
+            return !ignoredButtons.Contains(key);
+        }
+        bool Held(Keys k)
+        {
+            if(!Profile.IsMouse(k))return GetAsyncKeyState((int)k)<0;
+            // GetAsyncKeyState reports physical buttons. Match the logical button
+            // captured by WinForms even on a left-handed mouse configuration.
+            var physical=k;
+            if((k==Keys.LButton || k==Keys.RButton) && SystemInformation.MouseButtonsSwapped)
+                physical=k==Keys.LButton ? Keys.RButton : Keys.LButton;
+            bool down=GetAsyncKeyState((int)physical)<0;
+            return SampleButton(k,down,down && AimSession.CursorInTarget(target));
+        }
         readonly Stopwatch clock=Stopwatch.StartNew();
         readonly Timer timer=new Timer();
         readonly ToolTip tip=new ToolTip{InitialDelay=300,AutoPopDelay=12000};
@@ -546,14 +566,14 @@ namespace KeyWindow
             tip.SetToolTip(fresh,"Ctrl+N");tip.SetToolTip(load,"Ctrl+O");tip.SetToolTip(save,"Ctrl+S");
             tip.SetToolTip(recent,"최근 파일 열기  Ctrl+Shift+O");
             tip.SetToolTip(saveAs,"다른 이름으로 저장  Ctrl+Shift+S");
-            tip.SetToolTip(run,"시작 좌표 없이 반복합니다. 전체 화면과 최대화 창에서는 게임이 활성화될 때 입력을 시작합니다.");
+            tip.SetToolTip(run,"시작 좌표 없이 반복합니다. 백그라운드 클릭에는 게임 안에서 시작 키로 좌표를 지정하세요.\n전체 화면과 최대화 창에서는 게임이 활성화될 때 입력을 시작합니다.");
             state=Caption(this,"",15,679,92,23,Accent,13,true);
             meter=Caption(this,"",107,679,449,23,Muted,13);
             modified=Caption(this,"",558,679,88,23,Amber,12);
             modified.TextAlign=ContentAlignment.MiddleRight;
             folder=AppDomain.CurrentDomain.BaseDirectory;
             Display(Profile.Empty(),null);
-            SetNote("키 칸을 클릭하고 원하는 키를 누르세요. × 또는 우클릭으로 지웁니다. 백그라운드 실행에는 일반 창 모드를 사용하세요.",false);
+            SetNote("키 칸을 왼쪽 클릭한 뒤 키나 마우스 버튼을 누르세요. 지울 때는 ×를 누르세요.",false);
             if(statePath!=null)RestoreSession();
             SetStylePreference((AppStyle)style.SelectedIndex,SystemDark);
             style.SelectedIndexChanged+=delegate{
@@ -965,7 +985,7 @@ namespace KeyWindow
                 e.Cancel=true;busy=false;ResetSample();timer.Start();
             }
         }
-        void ResetSample(){sampled=false;pressed.Clear();}
+        void ResetSample(){sampled=false;pressed.Clear();ignoredButtons.Clear();}
         string TargetInfo()
         {
             return target==null ? "대상 미지정" :
@@ -1167,7 +1187,7 @@ namespace KeyWindow
                 activity.Write("입력 복구",detail+" · "+TargetInfo());
                 if(recovered)RecordRecovery(detail);
                 else RecordInputError(detail);
-            },focus);
+            },focus){ReadAim=()=>aim};
         }
         internal bool RecaptureAim(Keys startKey,Func<Target,AimSession> capture)
         {
@@ -1195,9 +1215,11 @@ namespace KeyWindow
                 var display=Active ? runDisplay : AimSession.DetectDisplay(target);
                 if(fromKey && target.IsGame && (!target.Foreground || target.Minimized))return false;
                 bool capture=fromKey && target.IsGame && display==GameDisplay.Windowed;
-                aim=capture ? AimSession.Capture(target) : null;
-                if(capture && aim==null)
+                // A mouse sequence may already own an in-flight transfer. Keep
+                // its original window position until that transfer is restored.
+                if(capture && !AimSession.Recapture(target,ref aim,AimSession.Capture))
                     return RejectStart("일반 창 안에 커서를 두고 시작 키를 누르세요. 좌표 없이 실행하려면 ‘반복 시작’을 누르세요.");
+                if(!capture)aim=null;
                 bool starting=!Active;
                 if(starting)engine=CreateEngine(display);
                 engine.Start(now,aim!=null && aim.Waiting);
@@ -1355,6 +1377,8 @@ namespace KeyWindow
                 label+=" · "+DisplayName+(engine.FocusPaused ? " · 게임 복귀 대기" : " · 직접 플레이");
             if(Active && trayPaused)label+=" · 트레이에서 재개";
             if(Active && aim!=null)label+=" · "+aim.Status;
+            if(Active && target.IsGame && !engine.ForegroundOnly && aim==null && engine.UsesMouse)
+                label+=" · 백그라운드 클릭은 게임에서 시작 키로 좌표 지정";
             bool error=parkingError!=null || (!Active && noticeError);
             meter.SetTone(error ? Amber : Muted);
             string text=parkingError ?? (error ? notice : label);
@@ -1513,6 +1537,17 @@ namespace KeyWindow
                         if(!CanStart())return;
                         engine=CreateEngine(AimSession.DetectDisplay(target));
                     }
+                    // A sequence can run on its own, without any regular start key.
+                    // Capture only the first mouse sequence and preserve an existing F1 point.
+                    if(aim==null && target.IsGame && !engine.ForegroundOnly && !engine.IsSequenceRunning(seq)
+                        && seq.Steps.Exists(step=>Profile.IsMouse(step.Key))){
+                        aim=AimSession.Capture(target);
+                        if(aim==null){
+                            RejectStart("게임 화면 안에 커서를 두고 마우스 연속 키를 시작하세요.");
+                            continue;
+                        }
+                        activity.Write("연속 키 조준",KeyName(seq.Trigger)+" · "+aim.Status);
+                    }
                     engine.StartSequence(seq,now);
                     bool enabled=engine.IsSequenceRunning(seq);
                     if(idle){
@@ -1522,6 +1557,7 @@ namespace KeyWindow
                     }
                     activity.Write("연속 키",KeyName(seq.Trigger)+(enabled ? " 시작" : " 해제"));
                     if(!Active){
+                        FinishRun();
                         RecordStop("마지막 연속 키 해제");
                         activity.Write("중지","마지막 연속 키 해제 · "+TargetInfo());
                     }

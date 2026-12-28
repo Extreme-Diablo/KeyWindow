@@ -43,7 +43,7 @@ namespace KeyWindow
                 key.Value=Keys.None;
                 Check(!ok.Enabled,"An empty key cannot be accepted while sending is enabled");
                 key.Value=Keys.LButton;
-                Check(!ok.Enabled,"A mouse button cannot be saved as the return key");
+                Check(ok.Enabled,"A mouse button can be saved as the return key");
                 key.Value=Keys.Control|Keys.R;
                 Check(!ok.Enabled,"A key combination cannot be saved as the return key");
                 var msg=Message.Create(key.Handle,0x100,new IntPtr((int)Keys.F9),new IntPtr(1));

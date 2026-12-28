@@ -65,17 +65,48 @@ class Test
         Check(p.DisabledRules.Single().Slot==7 && p.DisabledRules[0].Interval==200,"legacy disabled details");
         p.Rules.Add(p.DisabledRules[0]);
         p.DisabledRules.Clear();
-        Reject(p.Validate,"enabling an old mouse row");
+        p.Save(path);
+        Check(Profile.Read(path).Rules.Single(r=>r.Slot==7).Key==Keys.LButton,"enable an old mouse row");
         string imported=text.Replace("VK_F1","VK_XBUTTON1").Replace("VK_F2","VK_XBUTTON2")
             +"KeyPause3=VK_LBUTTON\nKeySkill2=VK_RBUTTON\nTypeSkill2=1\nKeySkillBoost3=F\nClickPass1=area\nEnableLogOut=1\n";
         File.WriteAllText(path,imported,Encoding.Unicode);
         p=Profile.Read(path);
-        Check(p.IsLegacy && p.ImportWarning!=null && p.Start==Keys.F1 && p.Stops.Single()==Keys.F2 &&
-            p.Pauses.Count==0 && p.Rules.Count==1 && p.DisabledRules.Single().Key==Keys.RButton,"legacy omissions with notice");
+        Check(p.IsLegacy && p.ImportWarning!=null && p.ImportWarning.Contains("마우스 영역 제외") &&
+            p.Start==Keys.XButton1 && p.Stops.Single()==Keys.XButton2 && p.Pauses.Single()==Keys.LButton &&
+            p.Rules.Single(r=>r.Slot==2).Key==Keys.RButton && p.DisabledRules.Count==0,"legacy omissions preserve buttons");
         Reject(()=>p.Save(path),"overwrite legacy profile with omitted options");
         Check(File.ReadAllText(path)==imported,"legacy source unchanged");
         File.Delete(path);
         Console.WriteLine("PASS legacy disabled rows, unsupported option import, VK names and invalid inputs");
+    }
+    static void MouseButtonsRoundTrip(string path)
+    {
+        var buttons=new[]{Keys.LButton,Keys.RButton,Keys.MButton,Keys.XButton1,Keys.XButton2};
+        Check(buttons.All(Profile.IsMouse) && buttons.All(Profile.IsSupported) &&
+            buttons.Select(Profile.KeyName).SequenceEqual(new[]{"LMB","RMB","MMB","X1","X2"}),"mouse labels");
+        Check(!Profile.IsMouse(Keys.D1) && !Profile.IsMouse(Keys.Cancel) && !Profile.IsSupported(Keys.Cancel) &&
+            !Profile.IsSupported(Keys.Control|Keys.RButton) && Profile.ParseKey("1")==Keys.D1,"mouse and keyboard VK boundaries");
+        File.WriteAllText(path,"[SETTING]\nWindow=Example\nKeyStart=VK_XBUTTON1\nKeyStop01=VK_XBUTTON2\n"+
+            "KeyPause1=VK_MBUTTON\nKeySkill1=VK_RBUTTON\nTypeSkill1=1\nKeySkill2=VK_LBUTTON\nTimeSkill2=350\n",Encoding.Unicode);
+        var p=Profile.Read(path);
+        Check(p.IsLegacy && p.ImportWarning==null && p.Rules.Count==2 && p.DisabledRules.Count==0,"legacy mouse import");
+        p.ExtraStarts.Add(Keys.LButton);
+        var seq=new KeySequence { Trigger=Keys.RButton };
+        seq.Steps.Add(new SequenceStep { Key=Keys.A, WaitMs=100 });
+        seq.Steps.Add(new SequenceStep { Key=Keys.MButton, WaitMs=200 });
+        p.Sequences.Add(seq);
+        p.Save(path);
+        string text=File.ReadAllText(path);
+        Check(text.Contains("ExtraStart2=VK_LBUTTON") && text.Contains("Trigger1=VK_RBUTTON") &&
+            text.Contains("Steps1=A:100,VK_MBUTTON:200"),"stable mouse VK names");
+        var q=Profile.Read(path);
+        Check(!q.IsLegacy && q.ImportWarning==null && q.Start==Keys.XButton1 && q.ExtraStarts.Single()==Keys.LButton &&
+            q.Stops.Single()==Keys.XButton2 && q.Pauses.Single()==Keys.MButton && q.Rules[0].Key==Keys.RButton &&
+            q.Rules[0].Hold && q.Rules[1].Key==Keys.LButton && !q.Rules[1].Hold && q.Rules[1].Interval==350 &&
+            q.Sequences.Single().Trigger==Keys.RButton && q.Sequences[0].Steps[1].Key==Keys.MButton,"native mouse round-trip");
+        q.Pauses.Add(Keys.XButton2);
+        Reject(q.Validate,"mouse pause duplicates stop");
+        Console.WriteLine("PASS mouse buttons in INPUT controls, rules, extra starts, sequences and duplicate checks");
     }
     static void InputCompatibility(string folder)
     {
@@ -183,9 +214,9 @@ class Test
             Profile.KeyName(Keys.Prior)=="PgUp","compact modifier and page labels");
         Check(Profile.ParseKey("Ctrl")==Keys.ControlKey && Profile.ParseKey("RShift")==Keys.RShiftKey &&
             Profile.ParseKey("PageDown")==Keys.Next && Profile.ParseKey("Num +")==Keys.Add,"legacy display aliases");
-        Console.WriteLine("PASS "+supported.Count+" distinct keyboard labels and legacy names round-trip");
+        Console.WriteLine("PASS "+supported.Count+" distinct keyboard and mouse labels and legacy names round-trip");
         Check(Profile.ParseKey("VK_OEM_1")==Keys.OemSemicolon && Profile.ParseKey("VK_CONVERT")==Keys.IMEConvert
-            && !Profile.IsSupported(Keys.Control|Keys.A) && !Profile.IsSupported(Keys.LButton),"key aliases");
+            && !Profile.IsSupported(Keys.Control|Keys.A) && Profile.ParseKey("LButton")==Keys.LButton,"key aliases");
         Console.WriteLine("PASS empty, disabled-only, sequence-only, mixed INI, all key names, sparse slots, random off");
     }
     static void MultipleStarts(string path)
@@ -274,6 +305,7 @@ class Test
             if (args.Length>0) Original(args[0],path);
             Fixtures(path);
             InputCompatibility(folder);
+            MouseButtonsRoundTrip(path);
             RoundTrip(path);
             MultipleStarts(path);
             Integrity(path);

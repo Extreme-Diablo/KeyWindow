@@ -83,6 +83,8 @@ namespace KeyWindow
             {Keys.OemClear,"OEM_CLEAR"}
         };
         static readonly Dictionary<Keys,string> Labels = new Dictionary<Keys,string> {
+            {Keys.LButton,"마우스 왼쪽 버튼"}, {Keys.RButton,"마우스 오른쪽 버튼"}, {Keys.MButton,"마우스 가운데 버튼"},
+            {Keys.XButton1,"마우스 측면 버튼 1"}, {Keys.XButton2,"마우스 측면 버튼 2"},
             {Keys.None,""}, {Keys.ControlKey,"Ctrl"}, {Keys.Menu,"Alt"}, {Keys.ShiftKey,"Shift"},
             {Keys.LControlKey,"LCtrl"}, {Keys.RControlKey,"RCtrl"}, {Keys.LMenu,"LAlt"}, {Keys.RMenu,"RAlt"},
             {Keys.LShiftKey,"LShift"}, {Keys.RShiftKey,"RShift"}, {Keys.Escape,"Esc"},
@@ -97,6 +99,7 @@ namespace KeyWindow
         };
         // Keep legacy spelling and VK serialization independent from the compact editor labels.
         static readonly Dictionary<Keys,string> ShortLabels = new Dictionary<Keys,string> {
+            {Keys.LButton,"LMB"}, {Keys.RButton,"RMB"}, {Keys.MButton,"MMB"}, {Keys.XButton1,"X1"}, {Keys.XButton2,"X2"},
             {Keys.ShiftKey,"SHFT"}, {Keys.ControlKey,"CTRL"}, {Keys.Menu,"ALT"},
             {Keys.LShiftKey,"LSHFT"}, {Keys.RShiftKey,"RSHFT"},
             {Keys.LControlKey,"LCTRL"}, {Keys.RControlKey,"RCTRL"}, {Keys.LMenu,"LALT"}, {Keys.RMenu,"RALT"},
@@ -120,13 +123,14 @@ namespace KeyWindow
             {Keys.EraseEof,"EOF"}
         };
         static readonly Dictionary<string,Keys> KeyCodes = BuildKeyCodes();
-        static bool LegacyMouse(Keys k)
+        internal static bool IsMouse(Keys k)
         {
             return k==Keys.LButton || k==Keys.RButton || k==Keys.MButton || k==Keys.XButton1 || k==Keys.XButton2;
         }
         internal static bool IsSupported(Keys k)
         {
-            // Real single-key VKs only. Reject mouse buttons, undefined codes, modifier masks and chords.
+            if (IsMouse(k)) return true;
+            // Real single-key VKs only. Reject undefined codes, modifier masks and chords.
             return k>=Keys.Back && k<=Keys.OemClear && k!=Keys.LineFeed && k!=Keys.ProcessKey &&
                 k!=Keys.Packet && k!=Keys.NoName && Enum.IsDefined(typeof(Keys),k);
         }
@@ -155,7 +159,7 @@ namespace KeyWindow
             foreach (string name in Enum.GetNames(typeof(Keys)))
             {
                 var key=(Keys)Enum.Parse(typeof(Keys),name);
-                if (!IsSupported(key) && !LegacyMouse(key)) continue;
+                if (!IsSupported(key)) continue;
                 codes[name]=key;
                 codes[FullKeyName(key)]=key;
                 codes[KeyName(key)]=key;
@@ -190,7 +194,7 @@ namespace KeyWindow
         }
         static void CheckKey(Keys k, string role, Dictionary<Keys,string> used=null)
         {
-            if (!IsSupported(k)) throw new InvalidDataException(role+"에 키보드 키를 지정하세요.");
+            if (!IsSupported(k)) throw new InvalidDataException(role+"에 키보드 키나 마우스 버튼을 지정하세요.");
             if (used==null) return;
             foreach (var other in used)
                 if (Overlaps(k,other.Key))
@@ -252,8 +256,7 @@ namespace KeyWindow
                 if (r==null) continue;
                 string label="동작 키 "+(i+1);
                 bool disabled=DisabledRules.Contains(r);
-                if (!disabled) CheckKey(r.Key,label);
-                else if (!IsSupported(r.Key) && !LegacyMouse(r.Key)) throw new InvalidDataException(label+"에 키보드 키를 지정하세요.");
+                CheckKey(r.Key,label);
                 Range(r.Interval,(disabled || r.Hold) ? 0 : 1,MaxTime,label+" 반복 시간");
                 Range(r.Delay,0,MaxTime,label+" 지연 시간");
                 Range(r.RandomMs,0,MaxTime,label+" 랜덤 시간");
@@ -344,15 +347,6 @@ namespace KeyWindow
             if (logOutput) omitted.Add("INPUT 로그 출력 설정 제외");
         }
 
-        static Keys Fallback(Profile p, Keys preferred)
-        {
-            // Preserve all existing keyboard controls before choosing a replacement.
-            var used=p.Stops.Concat(p.Pauses).Concat(p.StartKeys);
-            if (!used.Contains(preferred)) return preferred;
-            for (Keys k=Keys.F1;k<=Keys.F24;k++) if (!used.Contains(k)) return k;
-            throw new InvalidDataException("마우스 대신 사용할 키보드 단축키를 지정하세요.");
-        }
-
         internal static Profile Read(string path)
         {
             path=Path.GetFullPath(path);
@@ -419,23 +413,6 @@ namespace KeyWindow
                 string pause=Get(d,"KeyPause"+i);
                 if (pause!="") p.Pauses.Add(ParseKey(pause));
             }
-            if (p.IsLegacy)
-            {
-                int skippedStops=p.Stops.RemoveAll(LegacyMouse);
-                int skippedPauses=p.Pauses.RemoveAll(LegacyMouse);
-                if (LegacyMouse(p.Start))
-                {
-                    p.Start=Fallback(p,Keys.F1);
-                    omitted.Add("마우스 시작 키를 "+KeyName(p.Start)+"로 변경");
-                }
-                if (skippedStops>0 && p.Stops.Count==0)
-                {
-                    p.Stops.Add(Fallback(p,Keys.F2));
-                    omitted.Add("마우스 종료 키를 "+KeyName(p.Stops[0])+"로 변경");
-                }
-                else if (skippedStops>0) omitted.Add("마우스 종료 키 제외");
-                if (skippedPauses>0) omitted.Add("마우스 일시 멈춤 키 제외");
-            }
             p.RandomEnabled=Number(d,"UseRandom",0,1,0)==1;
             for (int i=1;i<=9;i++)
             {
@@ -447,11 +424,6 @@ namespace KeyWindow
                     Interval=Number(d,"TimeSkill"+i,0,MaxTime,0), Delay=Number(d,"TimeSkillDelay"+i,0,MaxTime,0),
                     RandomMs=Number(d,"TimeSkillRandom"+i,0,MaxTime,0), PressMs=Number(ext,"PressMs"+i,0,10000,0)
                 };
-                if (type!=2 && p.IsLegacy && LegacyMouse(r.Key))
-                {
-                    type=2;
-                    omitted.Add("마우스 동작 "+i+"행을 ‘아무것도 안함’으로 변경");
-                }
                 if (type==2) p.DisabledRules.Add(r);
                 else p.Rules.Add(r);
             }

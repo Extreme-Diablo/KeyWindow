@@ -8,7 +8,7 @@ using CheckBoxState=System.Windows.Forms.VisualStyles.CheckBoxState;
 
 namespace KeyWindow
 {
-    // A focused key field records a single physical key, including Tab, Escape and Delete.
+    // The first click arms the field. Only a subsequent click inside it can bind a button.
     internal sealed class KeyField : Control
     {
         Keys value;
@@ -31,7 +31,8 @@ namespace KeyWindow
         }
         internal KeyField(Control parent,string name,int x,int y,int width,int height)
         {
-            SetStyle(ControlStyles.Selectable|ControlStyles.ResizeRedraw|ControlStyles.OptimizedDoubleBuffer|ControlStyles.UserPaint,true);
+            // Keep X1/X2 in the field instead of passing them to native navigation.
+            SetStyle(ControlStyles.Selectable|ControlStyles.UserMouse|ControlStyles.ResizeRedraw|ControlStyles.OptimizedDoubleBuffer|ControlStyles.UserPaint,true);
             AccessibleName=name;
             AccessibleRole=AccessibleRole.Text;
             Bounds=Surface.Box(x,y,width,height);
@@ -48,7 +49,7 @@ namespace KeyWindow
         void RefreshHelp()
         {
             if(helpTip==null)return;
-            const string hint="클릭 후 원하는 키를 누르세요. × 또는 우클릭으로 지웁니다.";
+            const string hint="칸을 왼쪽 클릭한 뒤 키를 누르거나 같은 칸에서 마우스 버튼을 누르세요.\n‘키 입력’ 표시가 없을 때는 × 또는 우클릭으로 지웁니다.";
             helpTip.SetToolTip(this,value==Keys.None ? hint : Profile.FullKeyName(value)+"  ·  "+hint);
         }
         const int ClearWidth=20;
@@ -70,9 +71,19 @@ namespace KeyWindow
         protected override void OnMouseDown(MouseEventArgs e)
         {
             base.OnMouseDown(e);
+            if(!Enabled || !ClientRectangle.Contains(e.Location))return;
             Focus();
-            if(e.Button==MouseButtons.Right || (e.Button==MouseButtons.Left && !armed && value!=Keys.None && e.X>=Width-ClearWidth)){
-                armed=false;
+            if(armed){
+                switch(e.Button){
+                    case MouseButtons.Left: Record(Keys.LButton); break;
+                    case MouseButtons.Right: Record(Keys.RButton); break;
+                    case MouseButtons.Middle: Record(Keys.MButton); break;
+                    case MouseButtons.XButton1: Record(Keys.XButton1); break;
+                    case MouseButtons.XButton2: Record(Keys.XButton2); break;
+                }
+                return;
+            }
+            if(e.Button==MouseButtons.Right || (e.Button==MouseButtons.Left && value!=Keys.None && e.X>=Width-ClearWidth)){
                 Value=Keys.None;
             }else if(e.Button==MouseButtons.Left)armed=true;
             Invalidate();
@@ -91,12 +102,16 @@ namespace KeyWindow
             if(key==Keys.ShiftKey)key=((bits>>16)&255)==54 ? Keys.RShiftKey : Keys.LShiftKey;
             if(key==Keys.ControlKey)key=right ? Keys.RControlKey : Keys.LControlKey;
             if(key==Keys.Menu)key=right ? Keys.RMenu : Keys.LMenu;
+            Record(key);
+            return true;
+        }
+        void Record(Keys key)
+        {
             if(Profile.IsSupported(key)){
                 armed=false;
                 if(key==Value || AcceptKey==null || AcceptKey(key))Value=key;
                 Invalidate();
             }else System.Media.SystemSounds.Beep.Play();
-            return true;
         }
     }
 
@@ -321,6 +336,7 @@ namespace KeyWindow
 
     internal sealed class SequenceDialog : Surface
     {
+        const string InputHint="칸을 왼쪽 클릭한 뒤 같은 칸에서\n키나 마우스 버튼을 누르세요.";
         sealed class StepLine
         {
             internal Label Index;
@@ -348,7 +364,7 @@ namespace KeyWindow
             if(other==null && step && Profile.Overlaps(trigger.Value,key))other="현재 실행 키";
             if(other==null && !step && lines.Any(l=>Profile.Overlaps(l.Key.Value,key)))other="현재 연속 키의 단계";
             message.SetTone(other==null ? Muted : Amber);
-            message.Text=other==null ? "입력 칸을 클릭하고 키를 누르세요." :
+            message.Text=other==null ? InputHint :
                 "키 중복  ·  "+KeyName(key)+" 키는 ‘"+other+"’에서 이미 사용 중입니다.";
             return other==null;
         }
@@ -373,7 +389,7 @@ namespace KeyWindow
             Controls.Add(rows);
             add=ActionButton(this,"+  단계 추가",16,360,132,32,delegate { AddLine(Keys.None,0); });
             Caption(this,"최대 32단계  ·  마지막 대기 후 처음부터 반복",156,358,292,36,Muted,12);
-            message=Caption(this,"입력 칸을 클릭하고 키를 누르세요.",16,401,220,49,Muted,13);
+            message=Caption(this,InputHint,16,401,220,49,Muted,13);
             message.TextChanged+=delegate {tip.SetToolTip(message,message.Text);};
             ActionButton(this,"확인",250,407,94,38,Commit).SetColors(Primary,OnColor);
             var cancel=ActionButton(this,"취소",351,407,94,38,delegate {DialogResult=DialogResult.Cancel;});

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Drawing;
 using System.Windows.Forms;
 using System.Reflection;
@@ -33,6 +34,7 @@ namespace KeyWindow
         sealed class PrivateGame : Form
         {
             internal int Messages;
+            internal readonly List<Message> Buttons=new List<Message>();
             internal PrivateGame()
             {
                 Text="디아블로 IV";
@@ -40,6 +42,12 @@ namespace KeyWindow
             }
             protected override void WndProc(ref Message m)
             {
+                if(m.Msg>=0x201 && m.Msg<=0x20c){
+                    Messages++;
+                    Buttons.Add(m);
+                    m.Result=new IntPtr(1);
+                    return;
+                }
                 if(m.Msg==0x100 || m.Msg==0x101 || m.Msg==6 || m.Msg==7){
                     Messages++;
                     m.Result=IntPtr.Zero;
@@ -55,6 +63,74 @@ namespace KeyWindow
                 var game=(Target)ctor.Invoke(new object[]{Handle,owner.Pid,false,Text});
                 typeof(Target).GetProperty("IsGame").GetSetMethod(true).Invoke(game,new object[]{true});
                 return game;
+            }
+        }
+        static void CheckButtonMessages()
+        {
+            using(var window=new PrivateGame()){
+                window.ClientSize=new Size(600,320);
+                var target=Target.ForTest(window.Handle);
+                var buttons=new[]{Keys.LButton,Keys.RButton,Keys.MButton,Keys.XButton1,Keys.XButton2};
+                foreach(var key in buttons)target.Post(key,true);
+                foreach(var key in buttons.Reverse())target.Post(key,false);
+                Application.DoEvents();
+                var packets=window.Buttons;
+                Expect(!target.Foreground && window.Messages==10 && packets.Select(m=>m.Msg).SequenceEqual(
+                    new[]{0x201,0x204,0x207,0x20b,0x20b,0x20c,0x20c,0x208,0x205,0x202}),
+                    "All five buttons use their own mouse messages without keyboard or activation messages");
+                // X buttons identify the changed button in the high word. The low
+                // word always describes the buttons still held after this event.
+                Expect(packets.Select(m=>m.WParam.ToInt32()).SequenceEqual(
+                    new[]{1,3,0x13,0x10033,0x20073,0x20033,0x10013,3,1,0}),
+                    "Mouse packets preserve simultaneous holds and distinguish X1 from X2 on release");
+                int center=(window.ClientSize.Height/2<<16) | window.ClientSize.Width/2;
+                Expect(packets.All(m=>m.LParam.ToInt32()==center),
+                    "Inactive test clicks stay at the private receiver client center");
+            }
+        }
+        static void CheckMouseReceiver()
+        {
+            using(var m=new MainForm())
+            using(var r=new ReceiverForm()){
+                Get<Timer>(m,"timer").Stop();
+                var p=Profile.Empty();
+                p.Start=Keys.XButton1;
+                p.Stops.Add(Keys.XButton2);
+                p.Pauses.Add(Keys.MButton);
+                p.MinPress=p.MaxPress=40;
+                p.Rules.Add(new KeyRule{Key=Keys.RButton,Hold=true,Pause=true});
+                p.Sequences.Add(new KeySequence{Slot=1,Trigger=Keys.F5,Steps={
+                    new SequenceStep{Key=Keys.A,WaitMs=100},new SequenceStep{Key=Keys.LButton,WaitMs=200}}});
+                m.Display(p,null);
+                var target=Target.ForTest(r.Handle);
+                typeof(MainForm).GetField("receiver",Hidden).SetValue(m,r);
+                typeof(MainForm).GetField("target",Hidden).SetValue(m,target);
+                var held=Get<Label>(r,"held");
+                Sample(m,0);
+                Expect(m.SampleButton(Keys.XButton1,true,true) &&
+                    !m.SampleButton(Keys.XButton1,true,false) && !m.SampleButton(Keys.XButton1,true,true) &&
+                    !m.SampleButton(Keys.XButton1,false,true) && m.SampleButton(Keys.XButton1,true,true),
+                    "A drag out of the client and back in cannot re-arm the button until physical release");
+                m.SampleControls(false,k=>k==Keys.XButton1,5);
+                Sample(m,10,Keys.XButton1);
+                Sample(m,20);
+                Expect(m.TaskbarState==0 && Get<int>(r,"hits")==0,
+                    "An X1 press outside the receiver cannot start input when focus returns");
+                Sample(m,30,Keys.XButton1);
+                Expect(held.Text=="RMB","X1 starts a held right button in the test receiver");
+                Sample(m,35,Keys.MButton);
+                Expect(held.Text=="—","Middle-button pause releases the held button");
+                Sample(m,40);
+                Sample(m,50,Keys.F5);
+                Sample(m,90);
+                Sample(m,190);
+                Expect(held.Text.Contains("LMB") && held.Text.Contains("RMB") &&
+                    Get<Label[]>(r,"status")[0].Text.Contains("2/2  LMB 누름") &&
+                    Get<Label>(r,"recent").Text=="RMB  →  RMB  →  A  →  LMB",
+                    "Receiver history and progress follow a mixed keyboard and mouse loop alongside a hold");
+                Sample(m,200,Keys.XButton2);
+                Expect(held.Text=="—" && m.TaskbarState==0 && !target.Foreground,
+                    "X2 stops the mixed sequence and releases both buttons without activating the receiver");
             }
         }
         static ReceiverForm OpenReceiver(MainForm form,Target game)
@@ -210,13 +286,23 @@ namespace KeyWindow
                     "The packaged example has a 16-step repeat, a short disabled row and a full disabled row");
                 Expect(preview[0].AutoEllipsis && preview[2].Text==SequenceDialog.Preview(rows[2].Steps),
                     "A long preview retains the complete 32-step text");
+                var example=m.ReadEditor();
+                Expect(example.StartKeys.SequenceEqual(new[]{Keys.F1,Keys.XButton1}) &&
+                    example.Stops.SequenceEqual(new[]{Keys.F2,Keys.T,Keys.XButton2}) &&
+                    example.Rules.Count==5 && example.DisabledRules.Any(s=>s.Slot==6 && s.Key==Keys.LButton),
+                    "The example adds X1/X2 alongside keyboard controls and leaves LMB disabled");
                 long now=10;
                 Sample(m,now,Keys.F5);
                 var steps=rows[0].Steps;
                 for(int i=0;i<steps.Count;i++){
                     if(!status[0].Text.Contains((i+1)+"/16  "+Profile.KeyName(steps[i].Key)+" 누름"))
                         throw new Exception("Incorrect example step "+(i+1));
-                    if(i==7)Draw(r);
+                    if(i==2 || i==7){
+                        string button=i==2 ? "MMB" : "RMB";
+                        Expect(Get<Label>(r,"held").Text==button && steps[i].WaitMs==(i==2 ? 200 : 600),
+                            "The mixed F5 example delivers "+button+" at step "+(i+1));
+                        if(i==7)Draw(r);
+                    }
                     Sample(m,now+=p.MaxPress);
                     Sample(m,now+=steps[i].WaitMs);
                 }
@@ -224,13 +310,21 @@ namespace KeyWindow
                     "The full example runs all 16 steps and loops without starting the disabled rows");
                 Sample(m,now+10,Keys.F5);
                 Expect(status[0].Text=="준비" && !t.Foreground,"F5 stops example playback without activating a live window");
+                Sample(m,now+20,Keys.XButton1);
+                var run=Get<Engine>(m,"engine");
+                Expect(run.Running && run.FourHeld && run.Count==5 && run.PressCount(Keys.LButton)==0,
+                    "X1 starts only the five keyboard actions in the example");
+                Sample(m,now+30,Keys.XButton2);
+                Expect(!run.Running && Get<Label>(r,"held").Text=="—" && !t.Foreground,
+                    "X2 stops the example and releases all buttons and keys");
             }
         }
         [STAThread] public static int Main()
         {
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
-            try{Check();CheckExample();CheckSavedGame();return 0;}catch(Exception e){Console.Error.WriteLine(e);return 1;}
+            try{Check();CheckExample();CheckSavedGame();CheckButtonMessages();CheckMouseReceiver();return 0;}
+            catch(Exception e){Console.Error.WriteLine(e);return 1;}
         }
     }
 }

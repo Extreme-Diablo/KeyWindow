@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Drawing;
 using System.Linq;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
 namespace KeyWindow
@@ -10,9 +11,11 @@ namespace KeyWindow
     internal static class ScheduledReturnTests
     {
         const BindingFlags Private=BindingFlags.Instance|BindingFlags.NonPublic;
+        [DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
         sealed class Game : Form
         {
             internal readonly List<Keys> Downs=new List<Keys>(),Ups=new List<Keys>();
+            internal readonly List<Message> Buttons=new List<Message>();
             internal bool TBeforeRelease,HasFocus;
             internal Game()
             {
@@ -31,6 +34,11 @@ namespace KeyWindow
             {
                 if(m.Msg==7)HasFocus=true;
                 if(m.Msg==6){m.Result=IntPtr.Zero;return;}
+                if(m.Msg>=0x201 && m.Msg<=0x20c){
+                    Buttons.Add(m);
+                    m.Result=new IntPtr(1);
+                    return;
+                }
                 if(m.Msg==0x100 || m.Msg==0x101){
                     Keys key=(Keys)(int)m.WParam;
                     if(m.Msg==0x100){
@@ -116,6 +124,55 @@ namespace KeyWindow
                     !g.Downs.Contains(Keys.T),"Sequence-only timer uses the selected key and releases it");
             }
         }
+        static void TestMouse()
+        {
+            var dpi=SetThreadDpiAwarenessContext(new IntPtr(-4));
+            try{
+                using(var g=new Game())
+                using(var m=new MainForm()){
+                    g.ClientSize=new Size(1280,720);
+                    Get<Timer>(m,"timer").Stop();
+                    var p=Profile.Empty();
+                    p.Rules.Add(new KeyRule{Key=Keys.RButton,Interval=500,PressMs=100});
+                    m.Display(p,null);
+                    var game=g.Bind();
+                    Set(m,"target",game);
+                    var engine=(Engine)typeof(MainForm).GetMethod("CreateEngine",Private)
+                        .Invoke(m,new object[]{GameDisplay.Windowed});
+                    Set(m,"engine",engine);
+                    engine.Start(0);
+                    Application.DoEvents();
+                    Check(engine.Running && engine.Count==0 && g.Buttons.Count==0,
+                        "A background run without an aim waits instead of clicking an arbitrary point");
+                    Set(m,"aim",AimSession.FromPoint(game,new Point(943,156),g.ClientSize));
+                    engine.Tick(10,false);
+                    Set(m,"aim",AimSession.FromPoint(game,new Point(310,204),g.ClientSize));
+                    engine.Tick(110,false);
+                    engine.Tick(510,false);
+                    Application.DoEvents();
+                    int first=(156<<16)|943,second=(204<<16)|310;
+                    Check(g.Buttons.Select(b=>b.Msg).SequenceEqual(new[]{0x204,0x205,0x204}) &&
+                        g.Buttons.Select(b=>b.LParam.ToInt32()).SequenceEqual(new[]{first,first,second}),
+                        "An RMB release preserves the old F1 point and the next repeat uses the new point");
+                    Set(m,"returnKey",Keys.XButton2);
+                    Call(m,"StopAndReturn",520L);
+                    Tick(m,870);Tick(m,1030);Tick(m,1800);
+                    Check(!engine.Running && !game.Foreground && !g.HasFocus && g.Buttons.Count==6 &&
+                        g.Buttons.Skip(3).Select(b=>b.Msg).SequenceEqual(new[]{0x205,0x20b,0x20c}) &&
+                        g.Buttons.Skip(3).All(b=>b.LParam.ToInt32()==second) &&
+                        g.Buttons.Skip(3).Select(b=>b.WParam.ToInt32()).SequenceEqual(new[]{0,0x20040,0x20000}),
+                        "Stop releases RMB before sending one X2 return at the last aim without changing focus");
+                }
+                using(var g=new Game())
+                using(var m=new MainForm()){
+                    Set(m,"returnKey",Keys.LButton);
+                    Start(m,g);
+                    Tick(m,Due);Tick(m,Due+500);Tick(m,Due+1000);
+                    Check(g.Buttons.Count==0 && Get<string>(m,"lastInputError").Contains("좌표"),
+                        "A scheduled mouse return cannot click in the background without a saved aim");
+                }
+            }finally{SetThreadDpiAwarenessContext(dpi);}
+        }
         static void TestSkips()
         {
             foreach(string scenario in new[]{"disabled","manual","direct","changed","expired","cancel","replaced"}){
@@ -149,7 +206,7 @@ namespace KeyWindow
             try{
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
-                TestDefault();TestCustom();TestSkips();
+                TestDefault();TestCustom();TestMouse();TestSkips();
                 return 0;
             }catch(Exception e){Console.Error.WriteLine("FAIL "+e);return 1;}
         }

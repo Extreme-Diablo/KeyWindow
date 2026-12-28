@@ -9,9 +9,9 @@ using System.Reflection;
 namespace KeyWindow
 {
     // build.ps1 updates the version and fingerprint together after a successful build.
-    // Source SHA256: 5A04AA285F049E727A8BD3C4741A137C633D84B8A3F258D832B1756C0618F018
+    // Source SHA256: D67526ED3C8794046C3108415ED50A7D15CB241F6980496C98BCAD7160C82DFA
     internal static class BuildVersion
     {
-        internal const string Number = "1.2.0";
+        internal const string Number = "1.2.1";
     }
 }

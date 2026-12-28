@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Drawing;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Windows.Forms;
@@ -28,6 +29,39 @@ namespace KeyWindow
             int delay=Delays[Count++];
             next=now+delay;
             return detail+" · 재시도 "+Count+"/"+Delays.Length+" · "+delay+"ms 후";
+        }
+    }
+
+    // WM_*BUTTONUP follows its DOWN message. X1 and X2 share a message
+    // number, with the changed button in the high word of wParam.
+    internal sealed class MouseMessage
+    {
+        internal readonly Keys Key;
+        internal readonly int Down,Flag,Identifier;
+        MouseMessage(Keys key,int down,int flag,int id=0)
+        {
+            Key=key;Down=down;Flag=flag;Identifier=id<<16;
+        }
+        static readonly MouseMessage[] Buttons={
+            new MouseMessage(Keys.LButton,0x201,0x01),
+            new MouseMessage(Keys.RButton,0x204,0x02),
+            new MouseMessage(Keys.MButton,0x207,0x10),
+            new MouseMessage(Keys.XButton1,0x20b,0x20,1),
+            new MouseMessage(Keys.XButton2,0x20b,0x40,2)
+        };
+        internal static MouseMessage ForKey(Keys key)
+        {
+            foreach(var button in Buttons)if(button.Key==key)return button;
+            throw new InvalidOperationException("지원하지 않는 마우스 버튼입니다.");
+        }
+        internal static MouseMessage Decode(Message message)
+        {
+            if(message.Msg<0x201 || message.Msg>0x20c)return null;
+            foreach(var button in Buttons)
+                if((message.Msg==button.Down || message.Msg==button.Down+1) &&
+                    (button.Identifier==0 || (message.WParam.ToInt64()&0xffff0000L)==button.Identifier))
+                    return button;
+            return null;
         }
     }
 
@@ -176,9 +210,36 @@ namespace KeyWindow
                 || PostMessage(hwnd,WM_ACTIVATE,IntPtr.Zero,other);
         }
 
-        public void Post(Keys key, bool down)
+        readonly Dictionary<MouseMessage,Point> mouseDown=new Dictionary<MouseMessage,Point>();
+        internal void ReleasePendingButtons()
+        {
+            if(mouseDown.Count==0)return;
+            // A failed final UP can outlive a run when the same window is retained.
+            foreach(var button in new List<MouseMessage>(mouseDown.Keys))
+                PostButton(button,false,null);
+        }
+        bool PostButton(MouseMessage button,bool down,AimSession aim)
+        {
+            Point point;
+            if(down){
+                if(mouseDown.ContainsKey(button))return false;
+                var next=AimSession.ButtonPoint(this,aim);
+                if(!next.HasValue)return false;
+                point=next.Value;
+            }else if(!mouseDown.TryGetValue(button,out point))return true;
+            // Match UP to its original DOWN even if focus or the aim has changed.
+            int state=button.Identifier | (down ? button.Flag : 0);
+            foreach(var held in mouseDown.Keys)if(held!=button)state|=held.Flag;
+            int position=(point.Y<<16) | (point.X&0xffff);
+            Send((uint)(down ? button.Down : button.Down+1),state,position,down);
+            if(down)mouseDown.Add(button,point);
+            else mouseDown.Remove(button);
+            return true;
+        }
+        public bool Post(Keys key, bool down,AimSession aim=null)
         {
             if (!Profile.IsSupported(key)) throw new InvalidOperationException("지원하지 않는 키입니다. " + key);
+            if (Profile.IsMouse(key))return PostButton(MouseMessage.ForKey(key),down,aim);
             uint code = MapVirtualKeyEx((uint)key, 4, GetKeyboardLayout(tid));
             // Some Korean layouts map right Ctrl/Alt to Hanja/Hangul. Preserve
             // their extended-key flags. A VK with no physical scan retains zero.
@@ -187,9 +248,14 @@ namespace KeyWindow
             int lp = 1 | (int)((code & 255) << 16);
             if ((code & 0xff00) == 0xe000) lp |= 1 << 24;
             if (!down) lp |= unchecked((int)0xc0000000);
+            Send(down ? 0x0100u : 0x0101u,(int)key,lp,down);
+            return true;
+        }
+        void Send(uint message,int value,int lp,bool down)
+        {
             // A release may still be needed if the same window has just changed its title.
             if (!SameOwner() || (down && !Valid)) throw new InvalidOperationException("대상 창 연결이 끊겼습니다.");
-            if (!PostMessage(hwnd, down ? 0x0100u : 0x0101u, new IntPtr((int)key), new IntPtr(lp)))
+            if (!PostMessage(hwnd,message,new IntPtr(value),new IntPtr(lp)))
             {
                 int e = Marshal.GetLastWin32Error();
                 throw new InvalidOperationException("전송 실패 (" + e + ") " + new Win32Exception(e).Message);
@@ -219,6 +285,11 @@ namespace KeyWindow
         readonly Target target;
         readonly Profile profile;
         readonly Func<bool> hasGameFocus;
+        internal Func<AimSession> ReadAim { get; set; }
+        internal bool UsesMouse {
+            get { return slots.Exists(s=>Profile.IsMouse(s.Rule.Key)) ||
+                sequences.Exists(s=>s.Sequence.Steps.Exists(step=>Profile.IsMouse(step.Key))); }
+        }
         internal bool ForegroundOnly { get { return hasGameFocus!=null; } }
         internal bool FocusPaused { get; private set; }
         readonly Random timerRandom;
@@ -256,6 +327,7 @@ namespace KeyWindow
         void Begin(bool probe, bool sequenceOnly)
         {
             if (Running) throw new InvalidOperationException("이미 실행 중입니다.");
+            target.ReleasePendingButtons();
             slots.Clear();
             sequences.Clear();
             presses.Clear();
@@ -335,14 +407,15 @@ namespace KeyWindow
             sequences.Remove(run);
         }
 
-        void Press(Keys key)
+        bool Press(Keys key)
         {
             bool fourInBackground = key==Keys.D4 && !target.Foreground;
-            target.Post(key, true);
+            if(!target.Post(key,true,Profile.IsMouse(key) && ReadAim!=null ? ReadAim() : null))return false;
             Count++;
             presses[key]=PressCount(key)+1;
             if (key==Keys.D4) FourCount++;
             if (fourInBackground) FourBackgroundCount++;
+            return true;
         }
 
         void Release(Slot s)
@@ -406,7 +479,7 @@ namespace KeyWindow
                 Keys key=run.Step.Key;
                 // An earlier deadline gets the next turn even in a zero-wait loop.
                 if (sequences.Exists(s=>(s.Down || s.Due<run.Due) && SameKey(s.Step.Key,key))) continue;
-                Press(key);
+                if(!Press(key))continue;
                 run.Down=true;
                 run.Due=nowMs+timerRandom.Next(profile.MinPress,profile.MaxPress+1);
             }
@@ -513,7 +586,7 @@ namespace KeyWindow
                         continue;
                     }
                     if (s.Down || nowMs < s.Next || Reserved(r.Key)) continue;
-                    Press(r.Key);
+                    if(!Press(r.Key))continue;
                     s.Down = true;
                     if (r.Hold) { s.Up=long.MaxValue; continue; }
                     int duration = Probing ? 80 : r.PressMs>0 ? r.PressMs : timerRandom.Next(profile.MinPress, profile.MaxPress+1);
