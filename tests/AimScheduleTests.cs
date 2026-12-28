@@ -89,6 +89,54 @@ namespace KeyWindow
             return now;
         }
 
+        static void FramePrediction()
+        {
+            var frames=new AimSession.FrameOffsets();
+            var screen=new AimSession.FrameContext{Monitor=new IntPtr(31),Bounds=new Rectangle(0,0,2560,1440),
+                Dpi=144,Style=0x00CF0000};
+            Point lower,higher;
+            if(!screen.Insets(120,out lower) || !screen.Insets(144,out higher))throw new Exception("Missing native frame metrics");
+            string method;
+            var predicted=frames.Predict(lower,120,screen,out method);
+            Check(predicted==higher && method=="DPI 예측","Predict 125% to 150% before moving");
+            var delta=new Size(3,5);
+            var back=screen;
+            back.Dpi=120;
+            Check(frames.Predict(higher+delta,144,back,out method)==lower+delta,"Preserve custom padding on reverse transition");
+            Check(frames.Predict(lower,120,back,out method)==lower && method=="현재 창","Same DPI must not rescale the window");
+            Check(frames.Predict(lower,0,screen,out method)==lower,"Unavailable DPI keeps current padding");
+            Console.WriteLine("PASS native 120 to 144 DPI offsets {0} -> {1}, reverse, fixed padding and fallback",lower,higher);
+
+            // Recorded 1280x720 client at 125% (-1920,7) and 150% (0,0).
+            // Use the measured destination regardless of the machine's theme.
+            frames.Remember(screen,new Point(11,45));
+            var origin=AimSession.DesiredOrigin(new Point(2090,1358),new Point(1009,565));
+            var offset=frames.Predict(new Point(9,38),120,screen,out method);
+            Check(origin-(Size)offset==new Point(1070,748) && method=="실측 재사용","Measured 150% frame lands on first request");
+            var crossing=AimSession.DesiredOrigin(new Point(929,930),new Point(1009,565));
+            Check(crossing-(Size)offset==new Point(-91,320),"Window spans the desktop origin");
+            Console.WriteLine("PASS recorded mixed-DPI placement preserves the original anchor and signed screen coordinates");
+            var changed=screen;
+            for(int i=0;i<6;i++){
+                changed=screen;
+                switch(i){
+                    case 0: changed.Monitor=new IntPtr(32);break;
+                    case 1: changed.Dpi=168;break;
+                    case 2: changed.Bounds.Offset(-1920,7);break;
+                    case 3: changed.Style^=0x40000;break;
+                    case 4: changed.Extended=0x200;break;
+                    case 5: changed.Menu=true;break;
+                }
+                frames.Predict(lower,120,changed,out method);
+                Check(method!="실측 재사용","Stale measurement after a display or style change "+i);
+            }
+            frames.Remember(screen,higher+delta);
+            Check(frames.Predict(lower,120,screen,out method)==higher+delta,"Replace an old measurement");
+            Check(new AimSession.FrameOffsets().Predict(lower,120,screen,out method)==higher && method=="DPI 예측",
+                "A new run cannot inherit another game's measurement");
+            Console.WriteLine("PASS measured padding is isolated by monitor, layout, scale, style, menu and run");
+        }
+
         static void PositionFailures()
         {
             var aim=new Point(990,524);
@@ -263,6 +311,7 @@ namespace KeyWindow
                 Application.SetCompatibleTextRenderingDefault(false);
                 Transitions();
                 DeliveryFailures();
+                FramePrediction();
                 PositionFailures();
                 BackgroundInput();
                 DirectPlay();

@@ -28,7 +28,7 @@ namespace KeyWindow
             internal bool ReceivedFocus;
             internal int Presses;
             internal int Activations,FourDowns,FourUps,AcceptedFours,AcceptedRepeats;
-            internal int AdjustMoves;
+            internal int AdjustMoves,MoveRequests;
             internal bool ChangeSize;
             internal bool BlockNextMove;
             internal bool MaximizeDuringActivation;
@@ -60,9 +60,10 @@ namespace KeyWindow
             }
             protected override void WndProc(ref Message m)
             {
-                if(m.Msg==0x46 && AdjustMoves>0){ // WM_WINDOWPOSCHANGING, private window only
+                if(m.Msg==0x46){ // WM_WINDOWPOSCHANGING, private window only
                     var pos=(WindowPos)Marshal.PtrToStructure(m.LParam,typeof(WindowPos));
-                    if((pos.flags&2)==0){
+                    if((pos.flags&2)==0)MoveRequests++;
+                    if((pos.flags&2)==0 && AdjustMoves>0){
                         AdjustMoves--;
                         pos.x+=17;
                         pos.y-=9;
@@ -664,6 +665,64 @@ namespace KeyWindow
         {
             return typeof(AimSession).GetMethod(name,Private).Invoke(aim,args);
         }
+        static void PredictedAim()
+        {
+            var oldDpi=SetThreadDpiAwarenessContext(new IntPtr(-4));
+            try{
+                using(var game=new PrivateGame()){
+                    game.Show();
+                    Application.DoEvents();
+                    var home=game.Bounds;
+                    var size=game.ClientSize;
+                    var anchor=new Point(75,60);
+                    var cursor=game.PointToScreen(anchor)+new Size(84,72);
+                    var target=GameTarget(game);
+                    var aim=AimSession.FromPoint(target,anchor,size);
+                    var engine=new Engine(target,TestProfiles.WithRules(),null);
+                    var trace=new System.Collections.Generic.List<string>();
+                    aim.Log=(action,detail)=>trace.Add("["+action+"] "+detail);
+                    var type=typeof(AimSession);
+                    var sourceDpi=type.GetField("initialDpi",Private);
+                    var sourceMonitor=type.GetField("initialMonitor",Private);
+                    var inset=type.GetField("offset",Private);
+                    var front=GetForegroundWindow();
+                    try{
+                        for(int pass=0;pass<3;pass++){
+                            Check((bool)AimCall(aim,"BeginMove",cursor),"Capture the private window before prediction "+pass);
+                            // Only simulate the departure frame. Use the real destination
+                            // DPI, window manager, client measurement and restoration.
+                            uint to=(uint)sourceDpi.GetValue(aim),from=to==144 ? 120u : 144u;
+                            var style=new AimSession.FrameContext{Style=GetWindowLong(game.Handle,-16),
+                                Extended=GetWindowLong(game.Handle,-20)};
+                            Point first,last;
+                            if(!style.Insets(from,out first) || !style.Insets(to,out last))throw new Exception("Frame metrics unavailable");
+                            var custom=pass==0 ? Size.Empty : new Size(3,4);
+                            var actual=(Point)inset.GetValue(aim);
+                            inset.SetValue(aim,actual+(Size)first-(Size)last+custom);
+                            sourceDpi.SetValue(aim,from);
+                            sourceMonitor.SetValue(aim,new IntPtr(-1));
+                            trace.Clear();
+                            game.MoveRequests=0;
+                            bool aligned=(bool)AimCall(aim,"PositionAt",cursor);
+                            string method=pass==2 ? "실측 재사용" : "DPI 예측";
+                            Check(trace.Exists(line=>line.Contains("[조준 이동]") && line.Contains(method)) &&
+                                game.MoveRequests==1 && aligned==(pass!=1),"Only the custom unlearned frame misses on the first move "+pass);
+                            if(!aligned)Check((bool)AimCall(aim,"CorrectFrame") && game.MoveRequests==2 &&
+                                trace.Exists(line=>line.Contains("[조준 보정]")),"Correct a measured mismatch exactly once");
+                            Check(game.PointToScreen(anchor)==cursor && game.ClientSize==size && !game.ReceivedFocus,
+                                "Predicted or corrected placement preserves the anchor without resizing or focus");
+                            if(pass==0)aim.Restore(); // Interrupted moves must not teach a measurement.
+                            else{
+                                type.GetField("sent",Private).SetValue(aim,4);
+                                AimCall(aim,"CompleteMove",engine);
+                            }
+                            Check(game.Bounds==home && GetForegroundWindow()==front && !game.ReceivedFocus,
+                                "Prediction restores the private window without changing foreground");
+                        }
+                    }finally{aim.Restore();}
+                }
+            }finally{SetThreadDpiAwarenessContext(oldDpi);}
+        }
         static void ShiftedAim()
         {
             var oldDpi=SetThreadDpiAwarenessContext(new IntPtr(-4));
@@ -709,6 +768,19 @@ namespace KeyWindow
                             log.Exists(s=>s.Contains("[조준 보정]") && s.Contains(" · 일치 · ")) &&
                             log.Exists(s=>s.Contains("[조준 복원]") && s.Contains("복원 창") && s.Contains("실제 영역")),
                             "Position diagnostics show monitor, DPI, movement mismatch, correction and restoration");
+                        AimCall(aim,"BeginMove",cursor);
+                        dpi.SetValue(aim,windowDpi==96u ? 144u : 96u);
+                        game.AdjustMoves=1;
+                        game.ChangeSize=true;
+                        Check(!(bool)AimCall(aim,"PositionAt",cursor),"Private DPI transition initially changes client size");
+                        // Complete the pending DPI adjustment before the helper's correction.
+                        game.ClientSize=size;
+                        game.Location=game.Location+(Size)(cursor-(Size)game.PointToScreen(point));
+                        game.MoveRequests=0;
+                        Check((bool)AimCall(aim,"CorrectFrame") && game.MoveRequests==0 &&
+                            game.PointToScreen(point)==cursor && game.ClientSize==size,
+                            "A settled client needs no corrective move or size-change stop");
+                        aim.Restore();
                         game.ChangeSize=false;
                         for(int i=1;i<=4;i++){
                             AimCall(aim,"BeginMove",cursor);
@@ -1170,6 +1242,7 @@ namespace KeyWindow
                 RestoreAboveCover(false,true);
                 NativeRestoreRearms(true);
                 NativeRestoreRearms(false);
+                PredictedAim();
                 ShiftedAim();
                 MissingForeground();
                 AutomaticRecovery();

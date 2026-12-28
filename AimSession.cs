@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.Runtime.InteropServices;
@@ -105,6 +106,10 @@ namespace KeyWindow
         [DllImport("user32.dll")] static extern bool GetClientRect(IntPtr window,out Rect r);
         [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr window,out Rect r);
         [DllImport("user32.dll")] static extern uint GetDpiForWindow(IntPtr window);
+        [DllImport("user32.dll")] static extern IntPtr GetWindowDpiAwarenessContext(IntPtr window);
+        [DllImport("user32.dll")] static extern int GetAwarenessFromDpiAwarenessContext(IntPtr context);
+        [DllImport("user32.dll")] static extern IntPtr GetMenu(IntPtr window);
+        [DllImport("user32.dll")] static extern bool AdjustWindowRectExForDpi(ref Rect rect,int style,bool menu,int extended,uint dpi);
         [DllImport("user32.dll")] static extern IntPtr MonitorFromWindow(IntPtr window,uint flags);
         [DllImport("user32.dll")] static extern IntPtr MonitorFromPoint(Point point,uint flags);
         [DllImport("user32.dll")] static extern IntPtr MonitorFromRect(ref Rect rect,uint flags);
@@ -258,7 +263,10 @@ namespace KeyWindow
             var next=capture(t);
             if(next==null || next.target!=t)return false;
             // A new anchor starts a fresh delivery schedule, not a new input run.
-            if(current!=null)next.Updates=current.Updates;
+            if(current!=null){
+                next.Updates=current.Updates;
+                if(next.clientSize==current.clientSize)next.frames=current.frames;
+            }
             current=next;
             return true;
         }
@@ -288,8 +296,9 @@ namespace KeyWindow
         }
         Rect initial;
         Rectangle initialClient,initialWork;
-        Size lastPlacedSize;
+        Size lastPlacedSize,frameSize;
         Point offset;
+        FrameOffsets frames=new FrameOffsets();
         Point expectedOrigin;
         uint initialDpi;
         IntPtr initialMonitor;
@@ -391,6 +400,83 @@ namespace KeyWindow
             return ok;
         }
         internal static Point DesiredOrigin(Point cursor,Point aim){return cursor-(Size)aim;}
+
+        // A frame belongs to one game, monitor layout, DPI and window style.
+        // Coordinates inside the game are always physical pixels, never scaled.
+        internal struct FrameContext
+        {
+            internal IntPtr Monitor;
+            internal Rectangle Bounds;
+            internal uint Dpi;
+            internal int Style,Extended;
+            internal bool Menu;
+
+            internal bool Insets(uint dpi,out Point inset)
+            {
+                var rect=new Rect();
+                inset=Point.Empty;
+                if(dpi==0 || !AdjustWindowRectExForDpi(ref rect,Style,Menu,Extended,dpi))return false;
+                inset=new Point(-rect.left,-rect.top);
+                return true;
+            }
+        }
+        internal sealed class FrameOffsets
+        {
+            struct Sample {internal FrameContext Context; internal Point Offset;}
+            readonly Dictionary<IntPtr,Sample> measured=new Dictionary<IntPtr,Sample>();
+            internal void Remember(FrameContext context,Point actual)
+            {
+                measured[context.Monitor]=new Sample{Context=context,Offset=actual};
+            }
+            internal Point Predict(Point current,uint fromDpi,FrameContext destination,out string method)
+            {
+                Sample sample;
+                if(measured.TryGetValue(destination.Monitor,out sample) && sample.Context.Equals(destination)){
+                    method="실측 재사용";
+                    return sample.Offset;
+                }
+                // Apply the change in the standard frame to the observed frame.
+                // This preserves game-specific padding and Windows' DPI rounding.
+                Point from,to;
+                if(fromDpi!=destination.Dpi && destination.Insets(fromDpi,out from) && destination.Insets(destination.Dpi,out to)){
+                    method="DPI 예측";
+                    return new Point(current.X+to.X-from.X,current.Y+to.Y-from.Y);
+                }
+                method="현재 창";
+                return current;
+            }
+        }
+        bool TryFrame(IntPtr monitor,out FrameContext frame)
+        {
+            frame=new FrameContext();
+            if(monitor==IntPtr.Zero || GetAwarenessFromDpiAwarenessContext(GetWindowDpiAwarenessContext(game))!=2)
+                return false;
+            var info=new MonitorInfo{size=Marshal.SizeOf(typeof(MonitorInfo))};
+            uint x,y;
+            if(!GetMonitorInfo(monitor,ref info) || GetDpiForMonitor(monitor,0,out x,out y)!=0 || x==0)return false;
+            frame=new FrameContext{Monitor=monitor,Bounds=AsRectangle(info.bounds),Dpi=x,
+                Style=GetWindowLong(game,-16),Extended=GetWindowLong(game,-20),Menu=GetMenu(game)!=IntPtr.Zero};
+            return true;
+        }
+        IntPtr Destination(Point inset)
+        {
+            Point p=expectedOrigin-(Size)inset;
+            var rect=new Rect{left=p.X,top=p.Y,right=p.X+frameSize.Width,bottom=p.Y+frameSize.Height};
+            return MonitorFromRect(ref rect,2);
+        }
+        Point PredictOffset(out string method)
+        {
+            method="현재 창";
+            // The cursor can be on a different screen from most of the window.
+            IntPtr destination=Destination(offset);
+            FrameContext frame;
+            if(destination==moveMonitor || moveMonitor==IntPtr.Zero || moveDpi==0 ||
+                !TryFrame(destination,out frame))return offset;
+            Point predicted=frames.Predict(offset,moveDpi,frame,out method);
+            if(predicted==offset || Destination(predicted)==destination)return predicted;
+            method="화면 경계";
+            return offset;
+        }
         bool moved;
         internal bool Moving { get { return moved; } }
         int sent;
@@ -652,6 +738,7 @@ namespace KeyWindow
             initialClient=new Rectangle(origin,clientSize);
             initialWork=HomeWork(initial);
             offset=new Point(origin.X-initial.left,origin.Y-initial.top);
+            frameSize=AsRectangle(initial).Size;
             initialDpi=GetDpiForWindow(game);
             initialMonitor=MonitorFromWindow(game,2);
             if(Log!=null)Log("조준 환경","게임 화면 "+DisplayInfo(initialMonitor)+
@@ -667,13 +754,15 @@ namespace KeyWindow
             if(Log!=null)Log("조준 이동 대기","이동 전 위치 변경 · "+CurrentGeometry());
             return false;
         }
-        bool Place(Point origin,Size outerSize,bool correction)
+        bool Place(Point inset,Size outerSize,bool correction,string method)
         {
+            Point origin=expectedOrigin-(Size)inset;
             bool resize=!outerSize.IsEmpty;
             uint flags=resize ? PositionOnly&~1u : PositionOnly;
             string action=correction ? "조준 보정" : "조준 이동";
             string request="요청 창 "+XY(origin)+(resize ? " "+Dimensions(outerSize) : " (크기 유지)")+
-                " · 목표 영역 "+XY(expectedOrigin)+" "+Dimensions(clientSize);
+                " · 목표 영역 "+XY(expectedOrigin)+" "+Dimensions(clientSize)+
+                " · 여백 "+XY(inset)+" ("+method+")";
             Rect actual;
             Point client;
             Size size;
@@ -695,6 +784,8 @@ namespace KeyWindow
                 throw;
             }
             bool positionOK=client==expectedOrigin,sizeOK=size==clientSize;
+            offset=new Point(client.X-actual.left,client.Y-actual.top);
+            frameSize=AsRectangle(actual).Size;
             if(Log!=null && (sent==0 || correction || !positionOK || !sizeOK)){
                 string result=positionOK ? (sizeOK ? "일치" : "크기 불일치") :
                     (sizeOK ? "위치 불일치" : "위치·크기 불일치");
@@ -703,7 +794,6 @@ namespace KeyWindow
                     " · 도착 화면 "+DisplayInfo(MonitorFromWindow(game,2))+
                     (actual.Equals(initial) && !positionOK ? " · 원래 위치와 동일" : ""));
             }
-            offset=new Point(client.X-actual.left,client.Y-actual.top);
             return positionOK && sizeOK;
         }
         bool PositionAt(Point cursor)
@@ -712,7 +802,9 @@ namespace KeyWindow
             moveMonitor=moved ? MonitorFromWindow(game,2) : initialMonitor;
             moveDpi=moved ? GetDpiForWindow(game) : initialDpi;
             expectedOrigin=DesiredOrigin(cursor,aim);
-            return Place(expectedOrigin-(Size)offset,Size.Empty,false);
+            string method;
+            Point inset=PredictOffset(out method);
+            return Place(inset,Size.Empty,false,method);
         }
         bool CorrectFrame()
         {
@@ -720,15 +812,34 @@ namespace KeyWindow
             // only during our own cross-monitor move, never on a user resize.
             CheckWindow();
             Size current=SizeOf(game),outer=Size.Empty;
-            if(current!=lastPlacedSize)throw SizeChanged(clientSize,current);
+            if(current!=lastPlacedSize && current!=clientSize)throw SizeChanged(clientSize,current);
+            // Windows may have finished adjusting the frame while logging the first move.
+            Rect rect;
+            if(!GetWindowRect(game,out rect))return false;
+            Point client=Origin(game);
+            offset=client-(Size)AsRectangle(rect).Location;
+            frameSize=AsRectangle(rect).Size;
+            if(current==clientSize && client==expectedOrigin){
+                lastPlacedSize=current;
+                return true;
+            }
             if(current!=clientSize){
                 if(!CrossedDisplay)return false;
-                Rect r;
-                if(!GetWindowRect(game,out r))return false;
-                outer=new Size(r.right-r.left,r.bottom-r.top)+clientSize-current;
+                outer=frameSize+clientSize-current;
                 if(outer.Width<=0 || outer.Height<=0)return false;
             }
-            return Place(expectedOrigin-(Size)offset,outer,true);
+            // A changed cursor may now require a second monitor transition.
+            // A resize calculated for the intermediate DPI cannot follow it.
+            IntPtr arrived=MonitorFromWindow(game,2);
+            if(arrived!=Destination(offset)){
+                if(!outer.IsEmpty)return false;
+                moveMonitor=arrived;
+                moveDpi=GetDpiForWindow(game);
+                string method;
+                Point predicted=PredictOffset(out method);
+                return Place(predicted,Size.Empty,true,method);
+            }
+            return Place(offset,outer,true,"이동 후 실측");
         }
         void PositionFailed(long now,IntPtr front,Point cursor,Engine engine)
         {
@@ -780,8 +891,14 @@ namespace KeyWindow
         }
         void CompleteMove(Engine engine)
         {
+            // Only learn from a verified delivery that also restores successfully.
+            FrameContext frame=new FrameContext();
+            IntPtr arrived=MonitorFromWindow(game,2);
+            bool learn=arrived!=initialMonitor && TryFrame(arrived,out frame) && frame.Dpi==GetDpiForWindow(game);
+            Point measured=offset;
             RestorePixels();
             CheckClientSize("조준 복원 후");
+            if(learn)frames.Remember(frame,measured);
             schedule.Delivered();
             Updates++;
             if(positionRetry.Count>0)engine.ReportRetry("조준 위치 재확인 성공 · 창 복원 완료",true);
