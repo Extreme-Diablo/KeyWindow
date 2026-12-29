@@ -323,10 +323,11 @@ namespace KeyWindow
                 sequences.Exists(s=>s.Sequence.Steps.Exists(step=>Profile.IsMouse(step.Key))); }
         }
         internal bool ForegroundOnly { get { return hasGameFocus!=null; } }
-        internal Size GameSize { get; set; }
+        internal AimSession.GameArea Area=new AimSession.GameArea(Size.Empty);
+        internal Size GameSize { get { return Area.Start; } }
         internal void CheckGameSize()
         {
-            GameSize=AimSession.VerifyClient(target,GameSize);
+            Area.Verify(target,ReadAim==null ? null : ReadAim());
         }
         internal bool FocusPaused { get; private set; }
         readonly Random timerRandom;
@@ -374,7 +375,7 @@ namespace KeyWindow
         {
             if (Running) throw new InvalidOperationException("이미 실행 중입니다.");
             target.ReleasePendingButtons();
-            if(!target.Minimized)GameSize=Size.Empty;
+            if(!target.Minimized)Area=new AimSession.GameArea(Size.Empty){Log=Area.Log};
             CheckGameSize();
             slots.Clear();
             sequences.Clear();

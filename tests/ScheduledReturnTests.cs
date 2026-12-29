@@ -168,12 +168,32 @@ namespace KeyWindow
                         continue;
                     }
                     Call(m,"StopAndReturn",520L);
+                    g.ClientSize=new Size(1285,715);
                     Tick(m,870);Tick(m,1030);Tick(m,1800);
                     Check(!engine.Running && !game.Foreground && !g.HasFocus && g.Buttons.Count==6 &&
                         g.Buttons.Skip(3).Select(b=>b.Msg).SequenceEqual(new[]{0x205,0x20b,0x20c}) &&
                         g.Buttons.Skip(3).All(b=>b.LParam.ToInt32()==second) &&
                         g.Buttons.Skip(3).Select(b=>b.WParam.ToInt32()).SequenceEqual(new[]{0,0x20040,0x20000}),
-                        "Stop releases RMB before sending one X2 return at the last aim without changing focus");
+                        "A small resize during return keeps the last aim and sends one X2 click after RMB release");
+                }
+                foreach(bool clipped in new[]{false,true})
+                using(var g=new Game())
+                using(var m=new MainForm()){
+                    g.ClientSize=new Size(1280,719);
+                    Set(m,"returnKey",Keys.RButton);
+                    var engine=Start(m,g);
+                    var target=Get<Target>(m,"target");
+                    var anchor=clipped ? new Point(50,718) : new Point(50,60);
+                    Set(m,"aim",AimSession.FromPoint(target,anchor,g.ClientSize));
+                    g.ClientSize=new Size(1280,720);
+                    Tick(m,Due);
+                    Check(!engine.Running && engine.GameSize==new Size(1280,719) &&
+                        Get<object>(m,"pendingReturn")!=null,"A one-pixel increase preserves the scheduled return");
+                    g.ClientSize=new Size(1280,clipped ? 718 : 725);
+                    Tick(m,Due+500);
+                    Check(g.Buttons.Count==0 && Get<object>(m,"pendingReturn")==null &&
+                        Get<string>(m,"lastInputError").Contains("크기") && !g.HasFocus,
+                        clipped ? "A clipped point cancels the pending click" : "Return checks six pixels against the original run");
                 }
                 using(var g=new Game())
                 using(var m=new MainForm()){

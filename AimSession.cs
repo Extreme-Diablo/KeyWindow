@@ -134,7 +134,8 @@ namespace KeyWindow
         readonly Target target;
         readonly IntPtr game;
         readonly Point aim;
-        readonly Size clientSize;
+        GameArea area;
+        Size clientSize { get { return area.Current; } }
         readonly AimSchedule schedule=new AimSchedule();
         readonly DeliveryRetry pointRetry=new DeliveryRetry();
         readonly AimPositionRetry positionRetry=new AimPositionRetry();
@@ -146,7 +147,7 @@ namespace KeyWindow
             get { return "시작 좌표 ("+aim.X+", "+aim.Y+") · 좌표 전달 "+Updates+"회"+
                 (PositionStatus=="" ? "" : " · "+PositionStatus); }
         }
-        AimSession(Target t,Point anchor,Size size) { target=t;game=t.Window;aim=anchor;clientSize=size; }
+        AimSession(Target t,Point anchor,Size size) { target=t;game=t.Window;aim=anchor;area=new GameArea(size); }
 
         static IntPtr EnterPixels()
         {
@@ -160,24 +161,52 @@ namespace KeyWindow
             if(!GetClientRect(w,out r))throw new InvalidOperationException("게임 화면 크기를 확인하지 못했습니다.");
             return new Size(r.right-r.left,r.bottom-r.top);
         }
-        // The baseline belongs to the input run, including runs without an F1 point.
-        // Iconic windows have no usable client rectangle until Windows restores them.
-        internal static Size VerifyClient(Target t,Size expected)
+        // Keep one baseline for the entire run. Only the measured dimensions follow
+        // small display changes, including after a new F1 point or a recovery.
+        internal sealed class GameArea
         {
-            if(!t.IsGame || t.Demo || t.Minimized || t.Hidden || !t.StillOwned || t.Hung)return expected;
-            var dpi=EnterPixels();
-            try{
-                var current=SizeOf(t.Window);
-                if(t.Minimized)return expected;
-                if(!expected.IsEmpty && current!=expected)throw SizeChanged(expected,current);
+            const int Tolerance=5;
+            internal Size Start { get; private set; }
+            internal Size Current { get; private set; }
+            internal Action<string,string> Log { get; set; }
+            internal GameArea(Size start){Start=Current=start;}
+            internal bool Fits(Size size)
+            {
+                return size.Width>0 && size.Height>0 && (Start.IsEmpty ||
+                    (Math.Abs(size.Width-Start.Width)<=Tolerance && Math.Abs(size.Height-Start.Height)<=Tolerance));
+            }
+            internal void Observe(Size current,Point? anchor=null,string phase=null)
+            {
                 if(current.Width<=0 || current.Height<=0)
                     throw new InvalidOperationException("게임 영역 크기를 확인할 수 없습니다. 게임에서 다시 시작하세요.");
-                return current;
-            }finally{SetThreadDpiAwarenessContext(dpi);}
+                if(!Fits(current))throw SizeChanged(Start,current,phase);
+                if(anchor.HasValue && !new Rectangle(Point.Empty,current).Contains(anchor.Value))
+                    throw new InvalidOperationException("게임 영역 크기 변경 · 시작 "+Dimensions(Start)+" · 현재 "+
+                        Dimensions(current)+" · 조준점 "+XY(anchor.Value)+"이 영역을 벗어났습니다. 게임에서 다시 시작하세요.");
+                if(Start.IsEmpty)Start=current;
+                if(Current==current)return;
+                var previous=Current;
+                Current=current;
+                if(Log!=null && !previous.IsEmpty)
+                    Log("게임 영역 크기 허용","시작 "+Dimensions(Start)+" · 이전 "+Dimensions(previous)+
+                        " · 현재 "+Dimensions(current)+" · 허용 범위 ±"+Tolerance+"픽셀");
+            }
+            internal void Verify(Target t,AimSession session=null)
+            {
+                // Iconic windows have no usable client rectangle until restored.
+                if(!t.IsGame || t.Demo || t.Minimized || t.Hidden || !t.StillOwned || t.Hung)return;
+                var dpi=EnterPixels();
+                try{
+                    var current=SizeOf(t.Window);
+                    if(t.Minimized)return;
+                    Observe(current,session==null ? (Point?)null : session.aim);
+                    if(session!=null)session.area=this;
+                }finally{SetThreadDpiAwarenessContext(dpi);}
+            }
         }
-        static InvalidOperationException SizeChanged(Size saved,Size current)
+        static InvalidOperationException SizeChanged(Size saved,Size current,string phase=null)
         {
-            return new InvalidOperationException("게임 영역 크기 변경 · 시작 "+Dimensions(saved)+
+            return new InvalidOperationException((phase==null ? "" : phase+" ")+"게임 영역 크기 변경 · 시작 "+Dimensions(saved)+
                 " · 현재 "+Dimensions(current)+" · 게임에서 다시 시작하세요.");
         }
         static Point Origin(IntPtr w)
@@ -202,7 +231,7 @@ namespace KeyWindow
                     if(saved==null || saved.target!=t || t.Switching)return null;
                     if(!t.Minimized){
                         var current=SizeOf(t.Window);
-                        if(current!=saved.clientSize && !t.Minimized)throw SizeChanged(saved.clientSize,current);
+                        if(!t.Minimized)saved.area.Observe(current,saved.aim);
                     }
                     return saved.aim;
                 }
@@ -266,6 +295,8 @@ namespace KeyWindow
             if(current!=null){
                 next.Updates=current.Updates;
                 if(next.clientSize==current.clientSize)next.frames=current.frames;
+                current.area.Observe(next.clientSize,next.aim);
+                next.area=current.area;
             }
             current=next;
             return true;
@@ -367,7 +398,7 @@ namespace KeyWindow
                 frame.Top+desired.Top-client.Top,outer.Width,outer.Height,flags);
         }
         static bool RestoreClient(IntPtr window,Func<bool> owned,Rect frame,Rectangle saved,
-            Rectangle savedWork,Action<string,string> log)
+            Rectangle savedWork,Action<string,string> log,GameArea area=null)
         {
             var work=HomeWork(frame);
             bool relocate=work!=savedWork || MonitorFromRect(ref frame,0)==IntPtr.Zero;
@@ -380,6 +411,12 @@ namespace KeyWindow
             if(!owned() || !SetWindowPos(window,IntPtr.Zero,x,y,0,0,PositionOnly) ||
                 !owned() || !GetWindowRect(window,out actual))return false;
             var client=new Rectangle(Origin(window),SizeOf(window));
+            // Compare with the run baseline, even when the two measurements
+            // are at opposite ends of the tolerance range. Position stays exact.
+            if(area!=null && area.Fits(client.Size)){
+                saved.Size=client.Size;
+                desired.Size=client.Size;
+            }
             if(client.Size!=desired.Size && beforeSize==desired.Size &&
                 beforeDpi==GetDpiForWindow(window) && beforeMonitor==MonitorFromWindow(window,2))
                 throw SizeChanged(desired.Size,client.Size);
@@ -391,6 +428,7 @@ namespace KeyWindow
                 if(!owned() || !AlignClient(window,desired,actual,client) || !owned() ||
                     !GetWindowRect(window,out actual))return false;
                 client=new Rectangle(Origin(window),SizeOf(window));
+                if(area!=null && area.Fits(client.Size))desired.Size=client.Size;
             }
             bool ok=client==desired && MonitorFromRect(ref actual,0)!=IntPtr.Zero;
             if(log!=null && (adjust || relocate || !ok || !actual.Equals(frame)))
@@ -611,7 +649,7 @@ namespace KeyWindow
                 return true;
             }
 
-            internal void Minimize(Target target,bool native)
+            internal void Minimize(Target target,bool native,GameArea area=null)
             {
                 if(Parked || target==null || !target.IsGame || target.Demo || target.Foreground || target.Switching)return;
                 var dpi=EnterPixels();
@@ -653,22 +691,24 @@ namespace KeyWindow
                         !CanRestore() || !GetWindowRect(window,out actual) || MonitorFromRect(ref actual,0)!=IntPtr.Zero)
                         throw new InvalidOperationException("게임 창을 화면 밖으로 옮기지 못했습니다.");
                     var client=new Rectangle(Origin(window),SizeOf(window));
-                    if(client.Size!=homeClient.Size){
+                    if(client.Size!=homeClient.Size && (area==null || !area.Fits(client.Size))){
                         if(oldDpi==GetDpiForWindow(window) && oldMonitor==MonitorFromWindow(window,2))
                             throw SizeChanged(homeClient.Size,client.Size);
                         var desired=new Rectangle(client.Location,homeClient.Size);
                         if(!CanRestore() || !AlignClient(window,desired,actual,client) || !CanRestore() ||
-                            !GetWindowRect(window,out actual) || MonitorFromRect(ref actual,0)!=IntPtr.Zero ||
-                            SizeOf(window)!=homeClient.Size)
+                            !GetWindowRect(window,out actual) || MonitorFromRect(ref actual,0)!=IntPtr.Zero)
                             throw new InvalidOperationException("화면 밖 이동 중 게임 영역 크기를 유지하지 못했습니다.");
-                        if(recoveryLog!=null)recoveryLog("화면 밖 이동 보정","게임 영역 "+Dimensions(homeClient.Size)+" 유지");
+                        var corrected=SizeOf(window);
+                        if(corrected!=homeClient.Size && (area==null || !area.Fits(corrected)))
+                            throw new InvalidOperationException("화면 밖 이동 중 게임 영역 크기를 유지하지 못했습니다.");
+                        if(recoveryLog!=null)recoveryLog("화면 밖 이동 보정","게임 영역 "+Dimensions(corrected));
                     }
                     // Crash recovery only claims a window at the recorded coordinates.
                     if(ownsRecord && (actual.left!=home.left || actual.top!=y))
                         throw new InvalidOperationException("화면 밖 위치가 복구 기록과 달라 게임 창을 복원합니다.");
-                    if(target.Foreground)Restore();
+                    if(target.Foreground)Restore(area);
                 } catch {
-                    Restore();
+                    Restore(area);
                     throw;
                 } finally { SetThreadDpiAwarenessContext(dpi); }
             }
@@ -679,7 +719,7 @@ namespace KeyWindow
                     !owner.Hung && !IsZoomed(owner.Window);
             }
 
-            internal void Restore()
+            internal void Restore(GameArea area=null)
             {
                 EndHelperMinimize();
                 if(!Parked)return;
@@ -704,7 +744,7 @@ namespace KeyWindow
                         // Do not undo an independent user resize while parked.
                         // The run checks that size and stops instead of remapping its keys.
                         var desired=new Rectangle(homeClient.Location,SizeOf(window));
-                        restored=RestoreClient(window,CanRestore,home,desired,homeWork,recoveryLog);
+                        restored=RestoreClient(window,CanRestore,home,desired,homeWork,recoveryLog,area);
                     }
                     if(!restored)throw new InvalidOperationException("게임 창을 원위치로 돌리지 못했습니다. 복구를 다시 누르세요.");
                     ReleaseOwner();
@@ -731,10 +771,7 @@ namespace KeyWindow
         void CheckClientSize(string phase)
         {
             CheckWindow();
-            Size size=SizeOf(game);
-            if(size!=clientSize)
-                throw new InvalidOperationException(phase+" 게임 영역 크기 변경 · 시작 "+Dimensions(clientSize)+
-                    " · 현재 "+Dimensions(size)+" · 일반 창 모드에서 다시 시작하세요.");
+            area.Observe(SizeOf(game),aim,phase);
         }
 
         // All rectangles are physical desktop pixels, including negative coordinates.
@@ -759,7 +796,7 @@ namespace KeyWindow
             CheckClientSize("조준 이동 직전");
             Rect current;
             if(!GetWindowRect(game,out current))throw new InvalidOperationException("게임 창 위치를 확인하지 못했습니다.");
-            if(current.Equals(initial) && Origin(game)==origin){
+            if(current.Equals(initial) && Origin(game)==origin && clientSize==initialClient.Size){
                 if(resumeSent>0){
                     if(GetForegroundWindow()==resumeFront)sent=resumeSent;
                     resumeSent=0;
@@ -792,8 +829,8 @@ namespace KeyWindow
                 if(!GetWindowRect(game,out actual))throw new InvalidOperationException("이동한 게임 창 위치를 확인하지 못했습니다.");
                 client=Origin(game);
                 size=SizeOf(game);
-                if(size!=clientSize && !CrossedDisplay)
-                    throw SizeChanged(clientSize,size);
+                // A larger, temporary DPI resize still gets its one frame correction.
+                if(area.Fits(size) || !CrossedDisplay)area.Observe(size,aim);
                 lastPlacedSize=size;
             }catch(InvalidOperationException e){
                 if(Log!=null)Log(action,(sent+1)+"/4 · "+e.Message+" · "+request+" · "+CurrentGeometry());
@@ -828,7 +865,7 @@ namespace KeyWindow
             // only during our own cross-monitor move, never on a user resize.
             CheckWindow();
             Size current=SizeOf(game),outer=Size.Empty;
-            if(current!=lastPlacedSize && current!=clientSize)throw SizeChanged(clientSize,current);
+            if(area.Fits(current) || current!=lastPlacedSize)area.Observe(current,aim);
             // Windows may have finished adjusting the frame while logging the first move.
             Rect rect;
             if(!GetWindowRect(game,out rect))return false;
@@ -878,8 +915,9 @@ namespace KeyWindow
             if(error==0 || error==1460)target.CheckAvailable();
             var restoring=Stopwatch.StartNew();
             RestorePixels("조준 좌표 "+step+"/4 응답 실패");
-            if(!target.Valid || target.Hidden || target.Hung || !Normal(game) || SizeOf(game)!=clientSize)
+            if(!target.Valid || target.Hidden || target.Hung || !Normal(game))
                 throw new InvalidOperationException("좌표 전달 실패 · 게임 창 상태 변경 · Win32 "+error);
+            area.Observe(SizeOf(game),aim,"좌표 전달 실패 후");
             // Save progress only for a retryable message failure after a safe
             // restore. Even an exhausted retry can resume if this context survives.
             if((error==0 || error==1460) && step>1 && front!=IntPtr.Zero && front!=game && front==GetForegroundWindow()){
@@ -915,10 +953,13 @@ namespace KeyWindow
         {
             CheckWindow();
             Size size=SizeOf(game);
-            if(size==clientSize && Origin(game)==expectedOrigin)return true;
+            if(area.Fits(size) && Origin(game)==expectedOrigin){
+                area.Observe(size,aim);
+                return true;
+            }
             if(Log!=null)Log("조준 이동 후 변경","전달 "+sent+"/4 · 목표 영역 "+XY(expectedOrigin)+" "+
                 Dimensions(clientSize)+" · "+CurrentGeometry());
-            if(size!=clientSize)throw SizeChanged(clientSize,size);
+            area.Observe(size,aim);
             PositionFailed(now,front,cursor,engine);
             return false;
         }
@@ -942,6 +983,7 @@ namespace KeyWindow
 
         internal void Tick(long now,Engine engine)
         {
+            if(!engine.GameSize.IsEmpty)area=engine.Area;
             if(resumeSent>0 && (target.Minimized || GetForegroundWindow()!=resumeFront || target.Hidden || !target.Valid))
                 resumeSent=0;
             if(target.Minimized || engine.RecoveryPending)return;
@@ -1025,8 +1067,8 @@ namespace KeyWindow
                 throw new InvalidOperationException("창 상태 변경으로 위치 복구 실패 · 원래 창 "+Bounds(initial)+" · "+CurrentGeometry());
             var desired=initialClient;
             Size current=SizeOf(game);
-            if(current!=lastPlacedSize && current!=clientSize)desired.Size=current;
-            if(!RestoreClient(game,CanRestoreAim,initial,desired,initialWork,Log))
+            if(area.Fits(current) || (current!=lastPlacedSize && current!=clientSize))desired.Size=current;
+            if(!RestoreClient(game,CanRestoreAim,initial,desired,initialWork,Log,area))
                 throw new InvalidOperationException("창 위치 복구 실패 · 원래 창 "+Bounds(initial)+" · "+CurrentGeometry());
             moved=false;
             if(Log!=null)Log("조준 복원",(interrupted==null ? "" : "전달 중단 · "+interrupted+" · ")+

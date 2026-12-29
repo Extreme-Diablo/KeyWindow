@@ -1201,7 +1201,7 @@ namespace KeyWindow
                 activity.Write("입력 복구",detail+" · "+TargetInfo());
                 if(recovered)RecordRecovery(detail);
                 else RecordInputError(detail);
-            },focus){ReadAim=()=>aim,GameSize=parking.SavedSize,
+            },focus){ReadAim=()=>aim,Area=new AimSession.GameArea(parking.SavedSize){Log=activity.Write},
                 LogRecoveryWait=detail=>activity.Write("입력 복구",detail+" · "+TargetInfo())};
         }
         string RunInfo()
@@ -1229,7 +1229,8 @@ namespace KeyWindow
             engine.ChangeDisplay(current!=GameDisplay.Windowed,now);
             runDisplay=current;
             if(aim!=null)aim.ResetAfterMinimize();
-            activity.Write("화면 모드 변경",before+" → "+DisplayName+" · 게임 영역 크기 유지");
+            var size=engine.Area.Current;
+            activity.Write("화면 모드 변경",before+" → "+DisplayName+" · 게임 영역 "+size.Width+"×"+size.Height);
             return true;
         }
         internal bool RecaptureAim(Keys startKey,Func<Target,AimSession> capture)
@@ -1285,7 +1286,7 @@ namespace KeyWindow
             if(!parking.Parked)return;
             string method=parking.Method;
             bool native=parking.Native;
-            parking.Restore();
+            parking.Restore(Active ? engine.Area : null);
             if(aim!=null)aim.Restore();
             if(Active)engine.CheckGameSize();
             if(native && Active){
@@ -1307,8 +1308,9 @@ namespace KeyWindow
             if(parking.Parked || (Active && engine.ForegroundOnly) || (aim!=null && !aim.Delivered))return;
             parkingError=null;
             try{
-                parking.Minimize(target,parkMode.SelectedIndex==1);
+                parking.Minimize(target,parkMode.SelectedIndex==1,Active ? engine.Area : null);
                 if(parking.Parked){
+                    if(Active)engine.CheckGameSize();
                     keepVisible=false;
                     activity.Write("게임 창 최소화",(automatic ? "자동" : "수동")+" · "+parking.Method+" · "+TargetInfo());
                 }

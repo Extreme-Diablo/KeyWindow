@@ -14,7 +14,7 @@ namespace KeyWindow
         {
             internal Target Game;
             internal AimSession Aim;
-            internal System.Drawing.Size GameSize;
+            internal AimSession.GameArea Area;
             internal Keys Key;
             internal bool Direct,Down,Activated;
             internal long Next,Expires;
@@ -44,7 +44,7 @@ namespace KeyWindow
         {
             var game=target;
             var savedAim=aim;
-            var size=engine.GameSize;
+            var area=engine.Area;
             bool direct=engine.ForegroundOnly;
             if(!Stop("예약 시간이 되어 중지했습니다.","예약 중지"))return;
             if(returnKey==Keys.None || game==null || !game.IsGame || game.Demo){
@@ -54,7 +54,7 @@ namespace KeyWindow
 
             // Let Windows finish restoring the game and processing queued key-ups.
             // Do not wait for a later session or try to cast more than once.
-            pendingReturn=new ReturnRequest{Game=game,Aim=savedAim,GameSize=size,Key=returnKey,Direct=direct,Next=now+350,Expires=now+2000};
+            pendingReturn=new ReturnRequest{Game=game,Aim=savedAim,Area=area,Key=returnKey,Direct=direct,Next=now+350,Expires=now+2000};
             activity.Write("예약 중지","귀환 키 "+KeyName(returnKey)+" 전송 대기 · "+TargetInfo());
             if(direct && (!game.Foreground || game.Minimized)){
                 FinishReturn("전체 화면이나 최대화 상태에서 게임이 비활성이라 귀환 키를 보내지 않았습니다.",true);
@@ -91,7 +91,7 @@ namespace KeyWindow
                 }
                 if(!game.Valid || game.Minimized || game.Hidden || (r.Direct && !game.Foreground))
                     throw new InvalidOperationException("게임 창이 변경되어 귀환 키를 보내지 않았습니다.");
-                AimSession.VerifyClient(game,r.GameSize);
+                r.Area.Verify(game,r.Aim);
                 if(!game.Post(r.Key,true,r.Aim))
                     throw new InvalidOperationException("클릭할 게임 좌표가 없어 귀환 버튼을 보내지 않았습니다.");
                 r.Down=true;

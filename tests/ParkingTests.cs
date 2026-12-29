@@ -939,6 +939,88 @@ namespace KeyWindow
                 }
             }finally{SetThreadDpiAwarenessContext(context);}
         }
+        static void ClientSizeTolerance()
+        {
+            var context=SetThreadDpiAwarenessContext(new IntPtr(-4));
+            try{
+                foreach(bool clipped in new[]{false,true})
+                using(var game=new PrivateGame())
+                using(var form=new MainForm()){
+                    Field<Timer>(form,"timer").Stop();
+                    game.Show();
+                    Application.DoEvents();
+                    var target=GameTarget(game);
+                    Bind(form,target);
+                    Field<CheckBox>(form,"autoPark").Checked=false;
+                    Click(Field<Button>(form,"run"));
+                    var engine=Field<Engine>(form,"engine");
+                    var schedule=Field<StopSchedule>(form,"schedule");
+                    schedule.After(1000,1);
+                    var start=game.ClientSize;
+                    var changes=new System.Collections.Generic.List<string>();
+                    engine.Area.Log=(action,detail)=>changes.Add(action+" · "+detail);
+                    var point=clipped ? new Point(start.Width-1,start.Height-1) : new Point(60,30);
+                    Check(form.RecaptureAim(Keys.F1,t=>AimSession.FromPoint(t,point,start)),
+                        "Capture the private receiver before a small client resize");
+                    var aim=engine.ReadAim();
+                    if(clipped){
+                        game.ClientSize=start-new Size(0,1);
+                        bool blocked=false;
+                        try{AimSession.ButtonPoint(target,aim);}
+                        catch(InvalidOperationException){blocked=true;}
+                        Check(blocked && changes.Count==0,"A one-pixel shrink cannot click a clipped anchor");
+                    }else{
+                        // Both extremes must be accepted relative to the original size.
+                        foreach(var delta in new[]{new Size(0,1),new Size(-5,5),new Size(5,-5)}){
+                            var actual=start+delta;
+                            game.ClientSize=actual;
+                            var home=game.Bounds;
+                            engine.CheckGameSize();
+                            Check(engine.GameSize==start && engine.FourHeld && schedule.Armed &&
+                                AimSession.ButtonPoint(target,aim)==point,
+                                "Small client changes keep the original baseline and click point "+delta);
+                            var cursor=game.PointToScreen(point)+new Size(80,70);
+                            try{
+                                Check((bool)AimCall(aim,"BeginMove",cursor) && (bool)AimCall(aim,"PositionAt",cursor) &&
+                                    game.ClientSize==actual && game.PointToScreen(point)==cursor,
+                                    "Aim uses the measured client without resizing it "+delta);
+                            }finally{aim.Restore();}
+                            Check(game.Bounds==home && game.ClientSize==actual && !game.ReceivedFocus,
+                                "Restoring the aim preserves the measured bounds "+delta);
+                        }
+                        Check(changes.Count==3 && changes[0].Contains("게임 영역 크기 허용") &&
+                            changes[0].Contains("시작 "+start.Width+"×"+start.Height) &&
+                            changes[0].Contains("현재 "+start.Width+"×"+(start.Height+1)) &&
+                            changes[0].Contains("허용 범위 ±5픽셀"),
+                            "An accepted change is logged once across polling, clicks and aim restoration");
+                        var beforeMove=game.Bounds;
+                        var measured=start+new Size(1,0);
+                        try{
+                            var cursor=game.PointToScreen(point)+new Size(80,70);
+                            AimCall(aim,"BeginMove",cursor);
+                            AimCall(aim,"PositionAt",cursor);
+                            game.ClientSize=measured;
+                            Check((bool)AimCall(aim,"StillAligned",1300L,GetForegroundWindow(),cursor,engine),
+                                "Small client changes during delivery retain the exact aim");
+                            aim.PrepareRecovery();
+                            Check(game.Location==beforeMove.Location && game.ClientSize==measured &&
+                                !aim.Moving && !aim.Delivered && engine.GameSize==start && changes.Count==4,
+                                "Recovery restores the position with the new dimensions and the original baseline");
+                        }finally{aim.Restore();}
+                        game.ClientSize=start+new Size(5,-5);
+                        engine.CheckGameSize();
+                        Check(form.RecaptureAim(Keys.F1,t=>AimSession.FromPoint(t,new Point(70,40),game.ClientSize)),
+                            "Recapture after a five-pixel change stays in the same run");
+                        game.ClientSize=start+new Size(6,-5);
+                    }
+                    Sample(form,1020,false);
+                    Check(!engine.Running && !engine.FourHeld && game.FourUps==game.FourDowns &&
+                        !schedule.Armed && !game.ReceivedFocus && (Field<string>(form,"lastStop") ?? "").Contains("크기"),
+                        clipped ? "A clipped anchor stops input even inside the tolerance band" :
+                            "A sixth pixel stops input even after recapture at five pixels");
+                }
+            }finally{SetThreadDpiAwarenessContext(context);}
+        }
         enum ResizeCase { Button, DeliveredAim, SequenceOnly, Parked, ExternalRestore, Maximize }
         static void ResizeDuringRun()
         {
@@ -1025,13 +1107,15 @@ namespace KeyWindow
                 throw new Exception("Could not refresh the private window style");
             // Removing WS_CAPTION may expand the client. Keep its physical
             // dimensions fixed so we exercise a pure display-mode transition.
-            var current=AimSession.VerifyClient(target,Size.Empty);
+            var area=new AimSession.GameArea(Size.Empty);
+            area.Verify(target);
+            var current=area.Current;
             if(current!=client){
                 var outer=game.Size+client-current;
                 if(!SetWindowPos(game.Handle,IntPtr.Zero,0,0,outer.Width,outer.Height,0x216))
                     throw new Exception("Could not update the private test frame");
             }
-            AimSession.VerifyClient(target,client);
+            new AimSession.GameArea(client).Verify(target);
         }
         static void DisplayChanges()
         {
@@ -1318,6 +1402,7 @@ namespace KeyWindow
                 ShiftedAim();
                 MissingForeground();
                 AutomaticRecovery();
+                ClientSizeTolerance();
                 ResizeDuringRun();
                 DisplayChanges();
                 PointRetries();
