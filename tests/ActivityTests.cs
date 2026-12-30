@@ -93,26 +93,29 @@ namespace KeyWindow
                 Sample(form,start+530,true,Keys.W);
                 Check(form.TaskbarState==8,"Holding the pause key keeps the taskbar yellow");
                 Sample(form,start+540,true);
-                Check(state.Text=="실행 중" && noPressCounts(),"Resume updates the status immediately");
-                Check(form.TaskbarState==4,"Releasing pause restores the red taskbar color");
+                Sample(form,start+689,true);
+                Check(state.Text=="일시정지" && form.TaskbarState==8,"Resume delay keeps the pause status and yellow taskbar");
+                Sample(form,start+690,true);
+                Check(state.Text=="실행 중" && noPressCounts(),"Resume updates the status after the delay");
+                Check(form.TaskbarState==4,"Ending the pause delay restores the red taskbar color");
                 // Simulate an existing taskbar button on the hidden test form. Only
                 // inspect the scheduled refresh, without asking Explorer to flash it.
                 var ready=typeof(MainForm).GetField("taskbarReady",Private);
                 var due=typeof(MainForm).GetField("taskbarRefreshAt",Private);
                 ready.SetValue(form,true);
-                Sample(form,start+560,false);
+                Sample(form,start+710,false);
                 Check(meter.Text.Contains("비활성") && noPressCounts(),"Focus loss updates the status immediately");
                 Check((long)due.GetValue(form)>0,"Switching directly from the game to another app queues both tab highlights");
                 due.SetValue(form,0L);
-                Sample(form,start+570,false);
+                Sample(form,start+720,false);
                 Check((long)due.GetValue(form)==0,"Stable background input does not repeatedly flash the taskbar");
-                Sample(form,start+580,true);
+                Sample(form,start+730,true);
                 Check((long)due.GetValue(form)>0,"Returning to the game refreshes the inactive helper button");
                 ready.SetValue(form,false);
                 Check(meter.Text.Contains("활성") && !meter.Text.Contains("비활성") && noPressCounts(),
                     "Focus return updates the status immediately");
                 int second=engine.Count;
-                for(int t=600;t<=5800;t+=100)Sample(form,start+t,true);
+                for(int t=800;t<=5800;t+=100)Sample(form,start+t,true);
                 Check(engine.Count>second && noPressCounts(),"Repeating for five seconds leaves the status free of press counts");
                 Sample(form,start+5820,false,Keys.F2);
                 Check(form.TaskbarState==4,"A stop key outside the target leaves the taskbar red");
@@ -224,7 +227,11 @@ namespace KeyWindow
                 Sample(form,320,true,Keys.W);
                 Sample(form,480,true,Keys.W);
                 Check(Active(form) && Released(receiver),"Pause releases all keys");
+                Sample(form,500,true);
+                Sample(form,610,true,Keys.X);
                 Sample(form,640,true);
+                Sample(form,789,true);
+                Check(Released(receiver),"Changing pause keys within the delay keeps the run continuously paused");
                 Sample(form,800,true);
                 Check(Active(form) && !Released(receiver),"Resume re-arms held input");
                 Sample(form,820,true,Keys.F5);

@@ -121,16 +121,149 @@ namespace KeyWindow
                 Sample(m,35,Keys.MButton);
                 Expect(held.Text=="—","Middle-button pause releases the held button");
                 Sample(m,40);
-                Sample(m,50,Keys.F5);
-                Sample(m,90);
+                Sample(m,189);
+                Expect(held.Text=="—","Middle-button release keeps the hold paused through 149 ms");
                 Sample(m,190);
+                Expect(held.Text=="RMB","Middle-button pause ends at 150 ms");
+                Sample(m,200,Keys.F5);
+                Sample(m,240);
+                Sample(m,340);
                 Expect(held.Text.Contains("LMB") && held.Text.Contains("RMB") &&
                     Get<Label[]>(r,"status")[0].Text.Contains("2/2  LMB 누름") &&
                     Get<Label>(r,"recent").Text=="RMB  →  RMB  →  A  →  LMB",
                     "Receiver history and progress follow a mixed keyboard and mouse loop alongside a hold");
-                Sample(m,200,Keys.XButton2);
+                Sample(m,350,Keys.XButton2);
                 Expect(held.Text=="—" && m.TaskbarState==0 && !target.Foreground,
                     "X2 stops the mixed sequence and releases both buttons without activating the receiver");
+            }
+        }
+        static void CheckPauseResumeDelay()
+        {
+            using(var r=new ReceiverForm())
+            using(var m=new MainForm()){
+                Get<Timer>(m,"timer").Stop();
+                var p=Profile.Empty();
+                p.Pauses.AddRange(new[]{Keys.X,Keys.LButton});
+                p.MinPress=p.MaxPress=40;
+                p.Rules.Add(new KeyRule{Key=Keys.D4,Hold=true,Pause=true});
+                p.Rules.Add(new KeyRule{Key=Keys.D1,Interval=500,Delay=30,Pause=true});
+                p.Rules.Add(new KeyRule{Key=Keys.E,Hold=true});
+                p.Sequences.Add(new KeySequence{Slot=1,Trigger=Keys.F5,Steps={
+                    new SequenceStep{Key=Keys.A,WaitMs=100},new SequenceStep{Key=Keys.B,WaitMs=100}}});
+                m.Display(p,null);
+                var target=Target.ForTest(r.Handle);
+                typeof(MainForm).GetField("receiver",Hidden).SetValue(m,r);
+                typeof(MainForm).GetField("target",Hidden).SetValue(m,target);
+                var held=Get<Label>(r,"held");
+                Sample(m,0);
+                Sample(m,15,Keys.LButton);
+                Sample(m,30);
+                Sample(m,50,Keys.F1,Keys.F5);
+                var run=Get<Engine>(m,"engine");
+                Expect(run!=null && run.FourHeld && run.PressCount(Keys.A)==1,"An idle click does not delay a new run");
+                Sample(m,90); // A released, B due at 190.
+                Sample(m,110,Keys.LButton);
+                Expect(held.Text=="E","LMB releases only checked rows and leaves the unchecked hold alone");
+                Sample(m,150);
+                Sample(m,240);
+                Expect(held.Text=="E" && run.FourCount==1,"No automatic press between clicks");
+
+                // A second click spans the first release's deadline at 300 ms.
+                Sample(m,260,Keys.LButton);
+                Sample(m,300,Keys.LButton);
+                Sample(m,310);
+                Sample(m,459);
+                var progress=run.Progress(p.Sequences[0],459).Value;
+                Expect(held.Text=="E" && run.FourCount==1 && run.PressCount(Keys.E)==1 &&
+                    progress.Paused && progress.RemainingMs==80,"The last LMB release keeps the run paused through 149 ms");
+                Sample(m,460);
+                Expect(run.FourHeld && run.FourCount==2 && !run.Progress(p.Sequences[0],460).Value.Paused,
+                    "Resume exactly 150 ms after the second LMB release");
+                Sample(m,489);
+                Expect(run.PressCount(Keys.D1)==1,"The configured row delay starts after the LMB pause");
+                Sample(m,490);
+                Sample(m,539);
+                Expect(run.PressCount(Keys.D1)==2 && run.PressCount(Keys.B)==0,"Regular delay and remaining sequence wait are independent");
+                Sample(m,540);
+                Expect(held.Text.Contains("B"),"The next sequence key arrives after the remaining 80 ms");
+
+                Sample(m,560,Keys.LButton);
+                Sample(m,580,Keys.LButton,Keys.X);
+                Sample(m,600,Keys.X);
+                Sample(m,650);
+                Sample(m,799);
+                Expect(!run.FourHeld && run.FourCount==2,"Releasing LMB first does not shorten the pause while X is held");
+                Sample(m,800);
+                Expect(run.FourHeld && run.FourCount==3,"The last release across keyboard and mouse starts the 150 ms delay");
+                Sample(m,820,Keys.X);
+                Sample(m,850);
+                Sample(m,870,Keys.F2);
+                Expect(!run.Running && held.Text=="—","Stop takes effect during the pause delay");
+                Sample(m,890);
+                Sample(m,910,Keys.F1);
+                run=Get<Engine>(m,"engine");
+                Expect(run.FourHeld && !target.Foreground,"A restart does not inherit an old pause delay");
+                Sample(m,930,Keys.LButton);
+                Sample(m,950);
+                m.SampleControls(false,k=>{throw new Exception("Background control poll");},970);
+                Sample(m,990);
+                Expect(run.FourHeld && run.FourCount==2,"Windowed background input clears the foreground pause delay");
+                Sample(m,1010,Keys.F2);
+            }
+        }
+        static void SampleDrag(MainForm m,long now,bool inside,params Keys[] buttons)
+        {
+            m.SampleControls(true,k=>Profile.IsMouse(k) && m.SampleButton(k,buttons.Contains(k),inside),now);
+            Application.DoEvents();
+        }
+        static void CheckPauseDrag()
+        {
+            using(var r=new ReceiverForm())
+            using(var m=new MainForm()){
+                Get<Timer>(m,"timer").Stop();
+                var p=Profile.Empty();
+                p.Pauses.AddRange(new[]{Keys.LButton,Keys.MButton});
+                p.Stops.Add(Keys.XButton1);
+                p.Rules.Add(new KeyRule{Key=Keys.D4,Hold=true,Pause=true});
+                m.Display(p,null);
+                var target=Target.ForTest(r.Handle);
+                typeof(MainForm).GetField("receiver",Hidden).SetValue(m,r);
+                typeof(MainForm).GetField("target",Hidden).SetValue(m,target);
+                Sample(m,0);
+                Sample(m,15,Keys.F1);
+                var run=Get<Engine>(m,"engine");
+                SampleDrag(m,30,true,Keys.LButton);
+                Expect(!run.FourHeld,"An in-client left press pauses the held key");
+                SampleDrag(m,45,false,Keys.LButton);
+                SampleDrag(m,60,true,Keys.LButton);
+                SampleDrag(m,1000,true,Keys.LButton);
+                SampleDrag(m,1100,false,Keys.LButton);
+                SampleDrag(m,3000,false,Keys.LButton);
+                Expect(!run.FourHeld && run.FourCount==1,"A missed hit test, re-entry and a long drag outside never resume input");
+                SampleDrag(m,3050,false);
+                SampleDrag(m,3199,false);
+                Expect(!run.FourHeld,"The release outside starts a full pause delay");
+                SampleDrag(m,3200,false);
+                Expect(run.FourHeld && run.FourCount==2,"The hold resumes 150 ms after the physical release outside");
+
+                SampleDrag(m,3220,false,Keys.LButton,Keys.XButton1);
+                SampleDrag(m,3240,true,Keys.LButton,Keys.XButton1);
+                Expect(run.FourHeld,"Dragging in from outside cannot trigger a pause or X1 stop");
+                SampleDrag(m,3260,true);
+                SampleDrag(m,3280,true,Keys.LButton,Keys.MButton);
+                SampleDrag(m,3300,false,Keys.MButton);
+                SampleDrag(m,3600,false,Keys.MButton);
+                Expect(!run.FourHeld && run.FourCount==2,"The second pause button keeps its own hold across the client edge");
+                m.SampleControls(false,k=>false,3620);
+                Expect(run.FourHeld,"Losing focus cancels a mouse pause for windowed background input");
+                SampleDrag(m,3640,true,Keys.MButton);
+                SampleDrag(m,3800,true,Keys.MButton);
+                Expect(run.FourHeld && run.FourCount==3,"A button already held on focus return stays ignored until release");
+                SampleDrag(m,3820,true);
+                SampleDrag(m,3840,true,Keys.MButton);
+                Expect(!run.FourHeld,"A new press after focus return can pause again");
+                SampleDrag(m,3860,true,Keys.XButton1);
+                Expect(!run.Running && !target.Foreground,"A fresh in-client X1 still stops the hidden receiver");
             }
         }
         static ReceiverForm OpenReceiver(MainForm form,Target game)
@@ -232,10 +365,15 @@ namespace KeyWindow
                 Expect(held.Text=="—" && status[0].Text.Contains("2/2  B") && status[0].Text.Contains("300 ms"),"Wait starts at key-up");
                 Sample(m,150,Keys.X);
                 string frozen=status[0].Text;
-                Sample(m,700,Keys.X);
+                Sample(m,550,Keys.X);
                 Expect(frozen.Contains("일시정지") && frozen.Contains("200 ms") && frozen==status[0].Text,
                     "Paused receiver freezes the remaining time");
+                Sample(m,600);
+                Sample(m,749);
+                Expect(frozen==status[0].Text,"Keyboard release preserves the sequence wait through 149 ms");
                 Sample(m,750);
+                Expect(status[0].Text.Contains("200 ms") && !status[0].Text.Contains("일시정지"),
+                    "Keyboard pause ends 150 ms after X release");
                 Sample(m,900);
                 Expect(status[0].Text.Contains("50 ms") && !status[0].Text.Contains("일시정지"),"Resume preserves remaining wait");
                 Sample(m,950,Keys.F7);
@@ -323,7 +461,7 @@ namespace KeyWindow
         {
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
-            try{Check();CheckExample();CheckSavedGame();CheckButtonMessages();CheckMouseReceiver();return 0;}
+            try{Check();CheckExample();CheckSavedGame();CheckButtonMessages();CheckMouseReceiver();CheckPauseResumeDelay();CheckPauseDrag();return 0;}
             catch(Exception e){Console.Error.WriteLine(e);return 1;}
         }
     }

@@ -45,6 +45,56 @@ namespace KeyWindow
             var msg=Message.Create(field.Handle,0x100,new IntPtr((int)key),new IntPtr(1));
             if(!field.PreProcessMessage(ref msg))throw new Exception("Key not handled "+key);
         }
+        static void KeyDown(KeyField field,Keys key,bool repeat=false)
+        {
+            // Supply keyData directly so physical modifier keys cannot affect the test.
+            var msg=Message.Create(field.Handle,0x100,new IntPtr((int)(key&Keys.KeyCode)),new IntPtr(repeat ? 0x40000001 : 1));
+            typeof(KeyField).GetMethod("ProcessCmdKey",Private).Invoke(field,new object[]{msg,key});
+        }
+        static void TestKeyboardCapture()
+        {
+            using(var m=new MainForm()){
+                Get<Timer>(m,"timer").Stop();
+                var start=Get<KeyField>(m,"start");
+                foreach(var arrow in new[]{Keys.Left,Keys.Right}){
+                    KeyDown(start,Keys.LWin);
+                    KeyDown(start,Keys.Shift|Keys.ShiftKey);
+                    KeyDown(start,Keys.Shift|arrow);
+                    Expect(start.Value==Keys.F1 && !start.Armed && !Get<bool>(m,"dirty"),
+                        "Win+Shift+"+arrow+" leaves the start key and saved state unchanged");
+                    KeyDown(start,Keys.Shift|Keys.ShiftKey);
+                    KeyDown(start,Keys.Shift|Keys.LWin);
+                    KeyDown(start,Keys.Shift|arrow);
+                    Expect(start.Value==Keys.F1 && !start.Armed && !Get<bool>(m,"dirty"),
+                        "Shift+Win+"+arrow+" also leaves the start key unchanged");
+                }
+                foreach(var key in new[]{Keys.LWin,Keys.RWin,Keys.A,Keys.F7,Keys.Delete,Keys.Left,
+                    Keys.Enter,Keys.Space,Keys.Control|Keys.Enter,Keys.Shift|Keys.Space}){
+                    KeyDown(start,key);
+                    Expect(start.Value==Keys.F1 && !start.Armed && !Get<bool>(m,"dirty"),
+                        "An unarmed start field ignores "+key+" without modifying the profile");
+                }
+                MouseDown(start,MouseButtons.Left);
+                typeof(KeyField).GetMethod("OnLostFocus",Private).Invoke(start,new object[]{EventArgs.Empty});
+                KeyDown(start,Keys.LWin);
+                Expect(!start.Armed && start.Value==Keys.F1 && !Get<bool>(m,"dirty"),"Focus loss cancels keyboard capture");
+                MouseDown(start,MouseButtons.Left);
+                KeyDown(start,Keys.LWin);
+                KeyDown(start,Keys.B);
+                Expect(!start.Armed && start.Value==Keys.LWin && Get<bool>(m,"dirty"),"An explicit click permits one Windows key assignment");
+                foreach(var key in new[]{Keys.Enter,Keys.Space}){
+                    var before=start.Value;
+                    MouseDown(start,MouseButtons.Left);
+                    KeyDown(start,key,true);
+                    Expect(start.Armed && start.Value==before,"A repeated "+key+" cannot satisfy a new capture");
+                    KeyDown(start,key);
+                    KeyDown(start,Keys.RWin);
+                    Expect(!start.Armed && start.Value==key,"A click permits one explicit "+key+" assignment");
+                }
+                Assign(start,Keys.F1);
+                Expect(!Get<bool>(m,"dirty") && !m.Visible,"Restoring F1 leaves the hidden editor clean");
+            }
+        }
         static void TestMouseFields()
         {
             using(var host=new Form()){
@@ -442,15 +492,18 @@ namespace KeyWindow
                 Sample(m,135,true,Keys.W);
                 Expect(Held(receiver)=="—","Pause releases");
                 Sample(m,150,true);
-                Sample(m,260,true);
+                Sample(m,299,true);
+                Expect(Held(receiver)=="—","No repeat or hold during the keyboard pause delay");
+                Sample(m,300,true);
+                Sample(m,410,true);
                 Expect(Held(receiver)=="4" && engine.FourCount==2,"Resume D4");
-                Sample(m,270,false,Keys.F2);
+                Sample(m,420,false,Keys.F2);
                 Expect(engine.Running && Held(receiver)=="4","F2 in another app leaves the run and held key intact");
-                Sample(m,275,true,Keys.F2);Sample(m,280,true,Keys.F2);
+                Sample(m,425,true,Keys.F2);Sample(m,430,true,Keys.F2);
                 Expect(engine.Running && Held(receiver)=="4","F2 held across focus return cannot stop the run");
-                Sample(m,285,true);Sample(m,290,true,Keys.F2);
+                Sample(m,435,true);Sample(m,440,true,Keys.F2);
                 Expect(!engine.Running && Held(receiver)=="—","A fresh F2 press in the target releases all keys");
-                Sample(m,300,true);Sample(m,315,true,Keys.F1);Sample(m,330,true,Keys.T);
+                Sample(m,450,true);Sample(m,465,true,Keys.F1);Sample(m,480,true,Keys.T);
                 Expect(!Get<Engine>(m,"engine").Running && Held(receiver)=="—","Other stop works in target");
                 m.Display(Profile.Empty(),null);
                 var start=Get<KeyField>(m,"start");
@@ -570,6 +623,7 @@ namespace KeyWindow
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
                 RunTests();
+                TestKeyboardCapture();
                 TestMouseFields();
                 TestExtraStartsAndDuplicates();
                 TestRevertedEdits();

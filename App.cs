@@ -429,12 +429,25 @@ namespace KeyWindow
         }
         [DllImport("user32.dll")] static extern short GetAsyncKeyState(int vkey);
         readonly HashSet<Keys> ignoredButtons=new HashSet<Keys>();
-        internal bool SampleButton(Keys key,bool down,bool inside)
+        readonly HashSet<Keys> heldPauseButtons=new HashSet<Keys>();
+        internal bool SampleButton(Keys key,bool down,bool? inside=null)
         {
+            if(!down){
+                ignoredButtons.Remove(key);
+                heldPauseButtons.Remove(key);
+                return false;
+            }
+            // Once a pause starts inside the target, only button-up or a context
+            // change ends the hold. A cursor hit test can fail during a drag.
+            if(heldPauseButtons.Contains(key))return true;
             // A drag across the client edge must never appear to be a new click.
-            if(!down){ignoredButtons.Remove(key);return false;}
-            if(!inside || !sampled || !previousForeground)ignoredButtons.Add(key);
-            return !ignoredButtons.Contains(key);
+            if(ignoredButtons.Contains(key))return false;
+            if(!sampled || !previousForeground || !(inside ?? AimSession.CursorInTarget(target))){
+                ignoredButtons.Add(key);
+                return false;
+            }
+            if(Active && profile.Pauses.Contains(key))heldPauseButtons.Add(key);
+            return true;
         }
         bool Held(Keys k)
         {
@@ -444,8 +457,30 @@ namespace KeyWindow
             var physical=k;
             if((k==Keys.LButton || k==Keys.RButton) && SystemInformation.MouseButtonsSwapped)
                 physical=k==Keys.LButton ? Keys.RButton : Keys.LButton;
-            bool down=GetAsyncKeyState((int)physical)<0;
-            return SampleButton(k,down,down && AimSession.CursorInTarget(target));
+            return SampleButton(k,GetAsyncKeyState((int)physical)<0);
+        }
+        const int PauseResumeDelayMs=150;
+        bool pauseKeysDown;
+        long pauseResumeAt;
+        void ResetPauseKeys()
+        {
+            heldPauseButtons.Clear();
+            pauseKeysDown=false;
+            pauseResumeAt=0;
+        }
+        bool SamplePauseKeys(bool foreground,Func<Keys,bool> held,long now)
+        {
+            if(!foreground){
+                ResetPauseKeys();
+                return false;
+            }
+            // Poll every button even while another key is held so its drag state stays current.
+            bool down=false;
+            foreach(var key in profile.Pauses)down|=held(key);
+            if(!Active)return down;
+            if(pauseKeysDown && !down)pauseResumeAt=now+PauseResumeDelayMs;
+            pauseKeysDown=down;
+            return down || now<pauseResumeAt;
         }
         readonly Stopwatch clock=Stopwatch.StartNew();
         readonly Timer timer=new Timer();
@@ -510,13 +545,14 @@ namespace KeyWindow
             for(int i=0;i<stops.Length;i++)stops[i]=KeyInput(g,"종료 키 "+(i+1),12,24+i*23,82,21);
             g=new Frame(editor,"잠시 멈춤 키",14,472,106,148);
             for(int i=0;i<pauses.Length;i++)pauses[i]=KeyInput(g,"잠시 멈춤 키 "+(i+1),12,24+i*23,82,21);
-            g=new Frame(editor,"동작 키  (체크한 키는 잠시 멈춤 키를 누르는 동안 멈춤)",130,6,516,323);
+            g=new Frame(editor,"동작 키  (체크한 키는 잠시 멈춤 키를 놓은 뒤 "+PauseResumeDelayMs+"ms 더 대기)",130,6,516,323);
             Header(g,"멈춤",7,37);Header(g,"동작 키",46,72);Header(g,"동작 타입",126,123);
             Header(g,"반복(ms)",258,76);Header(g,"랜덤(ms)",342,76);Header(g,"지연(ms)",426,76);
             for(int i=0;i<rules.Length;i++){
                 rules[i]=new RuleRow(g,i,Changed);
                 HelpKey(rules[i].Key);
-                tip.SetToolTip(rules[i].Delay,"시작 또는 일시정지 해제 후 첫 입력까지 기다리는 시간");
+                tip.SetToolTip(rules[i].Pause,"잠시 멈춤 키를 모두 놓은 뒤 "+PauseResumeDelayMs+"ms 동안 더 멈춥니다.\n다시 누르면 마지막으로 놓은 시점부터 기다립니다.");
+                tip.SetToolTip(rules[i].Delay,"시작 또는 일시정지 해제 후 첫 입력까지 기다리는 시간입니다.\n잠시 멈춤 키를 놓으면 공통 대기 시간 "+PauseResumeDelayMs+"ms 후에 이 지연을 적용합니다.");
             }
             g=new Frame(editor,"연속 키  (실행 키는 대상 창에서만 작동 · 해제 시 순서 유지)",130,335,516,179);
             Header(g,"실행 키",11,72);Header(g,"동작 타입",91,97);Header(g,"입력 순서  ·  뗀 후 대기",196,212);
@@ -1015,7 +1051,7 @@ namespace KeyWindow
                 e.Cancel=true;busy=false;ResetSample();timer.Start();
             }
         }
-        void ResetSample(){sampled=false;pressed.Clear();ignoredButtons.Clear();}
+        void ResetSample(){sampled=false;pressed.Clear();ignoredButtons.Clear();ResetPauseKeys();}
         string TargetInfo()
         {
             return target==null ? "대상 미지정" :
@@ -1586,8 +1622,8 @@ namespace KeyWindow
                 }
                 var last=new HashSet<Keys>(pressed);
                 pressed.Clear();pressed.UnionWith(down);
+                bool pause=SamplePauseKeys(foreground,held,now);
                 previousForeground=foreground;sampled=true;
-                bool pause=foreground && profile.Pauses.Any(held);
                 // Focus can change between polling the window and reading the keyboard.
                 if(stopKey!=Keys.None && (!target.IsGame || target.Foreground)){
                     if(Active)Stop(KeyName(stopKey)+" 키로 중지했습니다.");

@@ -47,8 +47,13 @@ namespace KeyWindow
                 key.Value=Keys.Control|Keys.R;
                 Check(!ok.Enabled,"A key combination cannot be saved as the return key");
                 var msg=Message.Create(key.Handle,0x100,new IntPtr((int)Keys.F9),new IntPtr(1));
+                key.PreProcessMessage(ref msg);
+                Check(key.Value==(Keys.Control|Keys.R) && !ok.Enabled,
+                    "An unarmed return field ignores a function key");
+                typeof(KeyField).GetMethod("OnMouseDown",Private).Invoke(key,
+                    new object[]{new MouseEventArgs(MouseButtons.Left,1,5,5,0)});
                 Check(key.PreProcessMessage(ref msg) && key.Value==Keys.F9 && ok.Enabled,
-                    "A single function key can be captured in the return key field");
+                    "A single function key can be captured after clicking the return key field");
                 Click(ok);
                 Check(d.DialogResult==DialogResult.OK && d.SelectedKey==Keys.F9,"Confirm applies the selected key");
             }

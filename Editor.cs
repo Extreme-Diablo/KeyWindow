@@ -8,7 +8,7 @@ using CheckBoxState=System.Windows.Forms.VisualStyles.CheckBoxState;
 
 namespace KeyWindow
 {
-    // The first click arms the field. Only a subsequent click inside it can bind a button.
+    // Focus alone never starts capture. A left click arms the field for one key or button.
     internal sealed class KeyField : Control
     {
         Keys value;
@@ -93,12 +93,11 @@ namespace KeyWindow
         protected override void OnLostFocus(EventArgs e){armed=false;base.OnLostFocus(e);Invalidate();}
         protected override bool ProcessCmdKey(ref Message msg,Keys keyData)
         {
-            Keys key=keyData&Keys.KeyCode;
-            if(!armed && (key==Keys.Tab || (keyData&Keys.Modifiers)!=0))
-                return base.ProcessCmdKey(ref msg,keyData);
+            // The first field may have focus when a window shortcut starts with Win.
+            if(!armed || !Enabled)return base.ProcessCmdKey(ref msg,keyData);
             long bits=msg.LParam.ToInt64();
             if((bits&0x40000000)!=0)return true;
-            if(!armed && (key==Keys.Enter || key==Keys.Space)){armed=true;Invalidate();return true;}
+            Keys key=keyData&Keys.KeyCode;
             bool right=(bits&0x1000000)!=0;
             if(key==Keys.ShiftKey)key=((bits>>16)&255)==54 ? Keys.RShiftKey : Keys.LShiftKey;
             if(key==Keys.ControlKey)key=right ? Keys.RControlKey : Keys.LControlKey;

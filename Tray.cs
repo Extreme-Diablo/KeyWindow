@@ -295,6 +295,7 @@ namespace KeyWindow
         void RunEnded()
         {
             trayPaused=false;
+            ResetPauseKeys();
             if(!startedAt.HasValue)return;
             startedAt=null;
             if(schedule.Armed)activity.Write("예약 중지","실행 종료로 예약 취소 · 귀환 생략");
