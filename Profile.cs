@@ -46,7 +46,12 @@ namespace KeyWindow
         internal List<Keys> Stops = new List<Keys>(), Pauses = new List<Keys>();
         internal List<KeyRule> Rules = new List<KeyRule>(), DisabledRules = new List<KeyRule>();
         internal List<KeySequence> Sequences = new List<KeySequence>();
-        internal bool RandomEnabled=true, IsLegacy;
+        internal bool RandomEnabled=true;
+        const string CurrentFormat="2";
+        string format=CurrentFormat;
+        internal bool IsLegacy { get { return format==""; } }
+        internal string SourceEncoding { get; private set; }
+        internal string FormatName { get { return IsLegacy ? "INPUT" : "KeyWindow v"+format; } }
         internal int MinPress = 30, MaxPress = 90;
         const int MaxTime = 86400000;
         static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
@@ -228,7 +233,7 @@ namespace KeyWindow
             }
             return rows;
         }
-        KeyRule[] RuleRows() { return Rows(Rules.Concat(DisabledRules),9,r=>r.Slot,"동작 키"); }
+        internal KeyRule[] RuleRows() { return Rows(Rules.Concat(DisabledRules),9,r=>r.Slot,"동작 키"); }
         internal KeySequence[] SequenceRows() { return Rows(Sequences,4,s=>s.Slot,"연속키"); }
 
         internal void Validate()
@@ -280,14 +285,50 @@ namespace KeyWindow
             }
         }
 
-        // Read only the requested section. Never follow file paths in an INI.
-        static Dictionary<string, string> Section(string path, string name)
+        static readonly Encoding Utf8=new UTF8Encoding(false,true);
+        // UTF-32 LE and UTF-16 LE share the first two bytes. Match the longest BOM first.
+        static readonly Encoding[] MarkedEncodings={
+            new UTF32Encoding(false,true,true),new UTF32Encoding(true,true,true),
+            new UTF8Encoding(true,true),new UnicodeEncoding(false,true,true),new UnicodeEncoding(true,true,true)
+        };
+        static string Decode(string path,out string name)
         {
-            var entries = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             if (new FileInfo(path).Length > 256 * 1024)
                 throw new InvalidDataException("설정 파일이 너무 큽니다.");
-            bool read = false;
-            using (var reader = new StreamReader(path, new UTF8Encoding(false, true), true))
+            byte[] bytes=File.ReadAllBytes(path);
+            Encoding encoding=Utf8;
+            int offset=0;
+            foreach(var candidate in MarkedEncodings){
+                var bom=candidate.GetPreamble();
+                if(!bytes.Take(bom.Length).SequenceEqual(bom))continue;
+                encoding=candidate;
+                offset=bom.Length;
+                break;
+            }
+            // Honor an explicit BOM even on invalid input. Only unmarked text can fall back to CP949.
+            try{
+                string text;
+                try{
+                    text=encoding.GetString(bytes,offset,bytes.Length-offset);
+                }catch(DecoderFallbackException){
+                    if(offset!=0)throw;
+                    encoding=Encoding.GetEncoding(949,EncoderFallback.ExceptionFallback,DecoderFallback.ExceptionFallback);
+                    text=encoding.GetString(bytes);
+                }
+                if(text.IndexOf('\0')>=0)throw new InvalidDataException("설정 파일에 잘못된 문자가 있습니다.");
+                name=encoding.CodePage==949 ? "CP949" : encoding.WebName.ToUpperInvariant();
+                return text;
+            }catch(DecoderFallbackException e){
+                throw new InvalidDataException("설정 파일의 문자 인코딩을 확인하세요.",e);
+            }
+        }
+
+        // Parse all profile sections from the same snapshot. INPUT.ini supplies delays only.
+        static Dictionary<string,Dictionary<string,string>> Sections(string path,bool system,out string encoding)
+        {
+            var sections=new Dictionary<string,Dictionary<string,string>>(StringComparer.OrdinalIgnoreCase);
+            Dictionary<string,string> entries=null;
+            using (var reader = new StringReader(Decode(path,out encoding)))
             {
                 string line;
                 while ((line = reader.ReadLine()) != null)
@@ -296,10 +337,17 @@ namespace KeyWindow
                     if (line.Length == 0 || line[0] == ';' || line[0] == '#') continue;
                     if (line[0] == '[')
                     {
-                        read = string.Equals(line, "[" + name + "]", StringComparison.OrdinalIgnoreCase);
+                        string section=line.ToUpperInvariant();
+                        entries=null;
+                        if(system && section!="[SYSTEM]")continue;
+                        if(!system && section=="[SYSTEM]")
+                            throw new InvalidDataException("시스템 설정 파일은 키 프로필로 사용할 수 없습니다.");
+                        if(sections.ContainsKey(section))throw new InvalidDataException("중복 설정 구역이 있습니다. "+line);
+                        sections[section]=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
+                        if(system || section=="[SETTING]" || section=="[KEYWINDOW]")entries=sections[section];
                         continue;
                     }
-                    if (!read) continue;
+                    if (entries==null) continue;
                     int eq = line.IndexOf('=');
                     if (eq < 1) throw new InvalidDataException("잘못된 설정 줄이 있습니다.");
                     string key = line.Substring(0, eq).Trim();
@@ -307,7 +355,7 @@ namespace KeyWindow
                     entries.Add(key, line.Substring(eq + 1).Trim());
                 }
             }
-            return entries;
+            return sections;
         }
 
         static string Get(Dictionary<string, string> data, string key)
@@ -350,31 +398,46 @@ namespace KeyWindow
         internal static Profile Read(string path)
         {
             path=Path.GetFullPath(path);
-            var d=Section(path,"SETTING");
-            var ext=Section(path,"KeyWindow");
+            string encoding;
+            var sections=Sections(path,false,out encoding);
+            Dictionary<string,string> d,ext;
+            if(!sections.TryGetValue("[KEYWINDOW]",out ext))
+                ext=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
+            string version=Get(ext,"FormatVersion");
+            bool native=version==CurrentFormat;
+            if(sections.ContainsKey("[KEYWINDOW]") && !native && version!="1")
+                throw new InvalidDataException("지원하지 않는 KeyWindow 파일 버전입니다.");
             var omitted=new List<string>();
-            CheckLegacyOptions(d,omitted);
-            var p=new Profile { Name=Path.GetFileNameWithoutExtension(path), Window=Get(d,"Window"), IsLegacy=ext.Count==0 };
+            if(native){
+                if(sections.Count!=1)throw new InvalidDataException("KeyWindow 전용 파일에는 [KeyWindow] 구역만 사용할 수 있습니다.");
+                d=ext;
+            }else{
+                if(!sections.TryGetValue("[SETTING]",out d))
+                    throw new InvalidDataException("키 프로필이 아닌 설정 파일입니다.");
+                CheckLegacyOptions(d,omitted);
+            }
+            var p=new Profile { Name=Path.GetFileNameWithoutExtension(path), Window=Get(d,"Window"),
+                format=version,SourceEncoding=encoding };
             if (p.Window.Length==0 || Get(d,"KeyStart").Length==0)
-                throw new InvalidDataException("대상 창과 시작 키가 지정된 INPUT 설정 파일이 필요합니다.");
+                throw new InvalidDataException("대상 창과 시작 키가 지정된 설정 파일이 필요합니다.");
             if (p.IsLegacy)
             {
                 string system=Path.Combine(Path.GetDirectoryName(path),"INPUT.ini");
-                if (File.Exists(system))
+                Dictionary<string,string> sys;
+                if (File.Exists(system) && Sections(system,true,out encoding).TryGetValue("[SYSTEM]",out sys))
                 {
-                    var sys=Section(system,"SYSTEM");
                     p.MinPress=Number(sys,"KeyUpDelayMin",0,10000,p.MinPress);
                     p.MaxPress=Number(sys,"KeyUpDelayMax",p.MinPress,10000,Math.Max(p.MaxPress,p.MinPress));
                 }
             }
             else
             {
-                if (Get(ext,"FormatVersion")!="1")
-                    throw new InvalidDataException("지원하지 않는 KeyWindow 파일 버전입니다.");
-                // Accept the old BackgroundTriggers name for validation only.
-                foreach (var entry in ext)
-                    if (!Regex.IsMatch(entry.Key.ToUpperInvariant(),@"^(FORMATVERSION|MINPRESS|MAXPRESS|BACKGROUNDTRIGGERS|EXTRASTART[2-5]|TRIGGER[1-4]|SEQUENCETYPE[1-4]|STEPS[1-4]|PRESSMS[1-9])$"))
-                        throw new InvalidDataException("알 수 없는 KeyWindow 설정입니다. "+entry.Key);
+                const string common=@"FORMATVERSION|MINPRESS|MAXPRESS|EXTRASTART[2-5]|TRIGGER[1-4]|SEQUENCETYPE[1-4]|STEPS[1-4]|PRESSMS[1-9]";
+                const string controls=@"WINDOW|KEYSTART|KEYSTOP(0[1-9]|1[0-2])|KEYPAUSE[1-5]|USERANDOM|(KEYSKILL|TYPESKILL|SKIPSKILL|TIMESKILL(DELAY|RANDOM)?)[1-9]";
+                string valid="^("+common+"|"+(native ? controls : "BACKGROUNDTRIGGERS")+")$";
+                foreach (string key in ext.Keys)
+                    if (!Regex.IsMatch(key.ToUpperInvariant(),valid))
+                        throw new InvalidDataException("알 수 없는 KeyWindow 설정입니다. "+key);
                 p.MinPress=Number(ext,"MinPress",0,10000,p.MinPress);
                 p.MaxPress=Number(ext,"MaxPress",p.MinPress,10000,Math.Max(p.MaxPress,p.MinPress));
                 for (int i=2;i<=5;i++)
@@ -427,68 +490,58 @@ namespace KeyWindow
                 if (type==2) p.DisabledRules.Add(r);
                 else p.Rules.Add(r);
             }
-            if (omitted.Count>0)
-            {
-                p.ImportWarning=string.Join(", ",omitted)+". 원본을 보존하려면 다른 이름으로 저장하세요.";
-                p.IsLegacy=true;
-            }
+            if (omitted.Count>0)p.ImportWarning=string.Join(", ",omitted);
             p.Validate();
             return p;
         }
 
-        static string Flag(bool enabled) { return enabled ? "1" : "0"; }
-        string Serialize()
+        internal string Serialize()
         {
             var data=new StringBuilder();
+            data.Append("[KeyWindow]\nFormatVersion=").Append(CurrentFormat).Append('\n');
+            Action<string,string> write=(key,value)=>data.Append(key).Append('=').Append(value).Append('\n');
+            write("Window",Window.Trim());
+            write("KeyStart",KeyCode(Start));
+            for(int i=0;i<ExtraStarts.Count;i++)write("ExtraStart"+(i+2),KeyCode(ExtraStarts[i]));
+            for(int i=0;i<Stops.Count;i++)write("KeyStop"+(i+1).ToString("00",Inv),KeyCode(Stops[i]));
+            for(int i=0;i<Pauses.Count;i++)write("KeyPause"+(i+1),KeyCode(Pauses[i]));
+            write("UseRandom",RandomEnabled ? "1" : "0");
+            write("MinPress",MinPress.ToString(Inv));
+            write("MaxPress",MaxPress.ToString(Inv));
             var rows=RuleRows();
-            for (int i=0;i<rows.Length;i++) if (rows[i]==null) rows[i]=new KeyRule();
-            // Match the original INPUT [SETTING] order, blank entries and numeric defaults.
-            Action<string,int,Func<int,string>> lines=delegate(string name,int count,Func<int,string> value) {
-                for (int n=1;n<=count;n++) data.AppendLine(name+n.ToString(Inv)+"="+value(n-1));
-            };
-            data.AppendLine();
-            data.AppendLine("[SETTING]");
-            data.AppendLine("EnableLogOut=0");
-            lines("KeySkillBoost",4,i=>"");
-            lines("KeySkill",9,i=>KeyCode(rows[i].Key));
-            data.AppendLine("KeyStart="+KeyCode(Start));
-            lines("KeyPause",5,i=>KeyCode(Pauses.ElementAtOrDefault(i)));
-            for(int i=1;i<=12;i++) data.AppendLine("KeyStop"+i.ToString("00",Inv)+"="+KeyCode(Stops.ElementAtOrDefault(i-1)));
-            lines("KeyBoost",4,i=>"");
-            lines("SkipSkill",9,i=>Flag(rows[i].Pause));
-            lines("CheckStartBoost",4,i=>"0");
-            lines("TimeSkillBoost",4,i=>"0");
-            lines("TimeSkill",9,i=>rows[i].Interval.ToString(Inv));
-            lines("TimeSkillDelay",9,i=>rows[i].Delay.ToString(Inv));
-            lines("TimeSkillRandomBoost",4,i=>"0");
-            lines("TimeSkillRandom",9,i=>rows[i].RandomMs.ToString(Inv));
-            lines("TypeSkill",9,i=>DisabledRules.Contains(rows[i]) ? "2" : Flag(rows[i].Hold));
-            lines("ClickPass",20,i=>"");
-            data.AppendLine("UseRandom="+Flag(RandomEnabled));
-            data.AppendLine("Window="+Window.Trim());
-            data.AppendLine();
-            data.AppendLine("[KeyWindow]");
-            data.AppendLine("FormatVersion=1");
-            data.AppendLine("MinPress="+MinPress.ToString(Inv));
-            data.AppendLine("MaxPress="+MaxPress.ToString(Inv));
-            for (int i=0;i<ExtraStarts.Count;i++)
-                data.AppendLine("ExtraStart"+(i+2).ToString(Inv)+"="+KeyCode(ExtraStarts[i]));
-            for (int i=1;i<=rows.Length;i++)
-                if (rows[i-1].PressMs!=0)
-                    data.AppendLine("PressMs"+i+"="+rows[i-1].PressMs.ToString(Inv));
+            for(int i=0;i<rows.Length;i++){
+                KeyRule r=rows[i];
+                if(r==null)continue;
+                string slot=(i+1).ToString(Inv);
+                write("KeySkill"+slot,KeyCode(r.Key));
+                write("TypeSkill"+slot,DisabledRules.Contains(r) ? "2" : r.Hold ? "1" : "0");
+                if(r.Pause)write("SkipSkill"+slot,"1");
+                if(r.Interval!=0)write("TimeSkill"+slot,r.Interval.ToString(Inv));
+                if(r.Delay!=0)write("TimeSkillDelay"+slot,r.Delay.ToString(Inv));
+                if(r.RandomMs!=0)write("TimeSkillRandom"+slot,r.RandomMs.ToString(Inv));
+                if(r.PressMs!=0)write("PressMs"+slot,r.PressMs.ToString(Inv));
+            }
             var sequences=SequenceRows();
             for (int i=1;i<=sequences.Length;i++)
             {
                 KeySequence s=sequences[i-1];
                 if (s==null) continue;
-                data.AppendLine("Trigger"+i+"="+KeyCode(s.Trigger));
-                data.AppendLine("SequenceType"+i+"="+s.Type.ToString(Inv));
-                data.AppendLine("Steps"+i+"="+string.Join(",",s.Steps.Select(step=>KeyCode(step.Key)+":"+step.WaitMs.ToString(Inv))));
+                write("Trigger"+i,KeyCode(s.Trigger));
+                write("SequenceType"+i,s.Type.ToString(Inv));
+                write("Steps"+i,string.Join(",",s.Steps.Select(step=>KeyCode(step.Key)+":"+step.WaitMs.ToString(Inv))));
             }
             return data.ToString();
         }
 
-        internal void Save(string path)
+        static string BackupPath(string path)
+        {
+            string backup=path+".bak";
+            for(int n=1;File.Exists(backup) || Directory.Exists(backup);n++)
+                backup=path+"."+n.ToString(Inv)+".bak";
+            return backup;
+        }
+
+        internal string Save(string path)
         {
             Validate();
             path=Path.GetFullPath(path);
@@ -497,15 +550,10 @@ namespace KeyWindow
             if (string.Equals(Path.GetFileName(path),"INPUT.ini",StringComparison.OrdinalIgnoreCase))
                 throw new InvalidDataException("기존 INPUT의 시스템 설정 파일은 덮어쓸 수 없습니다. 다른 이름을 지정하세요.");
             bool replace=File.Exists(path);
-            if (replace && new FileInfo(path).Length!=0)
-            {
-                // Do not silently discard unsupported legacy options in an existing destination.
-                var existing=Section(path,"SETTING");
-                if (existing.Count==0 || Section(path,"SYSTEM").Count>0)
-                    throw new InvalidDataException("키 프로필이 아닌 설정 파일입니다. 다른 이름을 지정하세요.");
-                if (Read(path).ImportWarning!=null)
-                    throw new InvalidDataException("지원하지 않는 기능이 있는 원본은 덮어쓸 수 없습니다. 다른 이름으로 저장하세요.");
-            }
+            // Save As can target a different profile. Back up the actual destination on conversion.
+            string backup=null;
+            if(replace && new FileInfo(path).Length!=0 && Read(path).format!=CurrentFormat)
+                backup=BackupPath(path);
             string temp=Path.Combine(Path.GetDirectoryName(path),".KeyWindow-"+Guid.NewGuid().ToString("N")+".tmp");
             bool created=false;
             try
@@ -513,20 +561,20 @@ namespace KeyWindow
                 using (var file=new FileStream(temp,FileMode.CreateNew,FileAccess.Write,FileShare.None))
                 {
                     created=true;
-                    using (var writer=new StreamWriter(file,Encoding.Unicode))
-                    {
-                        writer.Write(Serialize());
-                        writer.Flush();
-                        file.Flush(true);
-                    }
+                    var bytes=Utf8.GetBytes(Serialize());
+                    file.Write(bytes,0,bytes.Length);
+                    file.Flush(true);
                 }
-                if (replace) File.Replace(temp,path,null);
+                if (replace) File.Replace(temp,path,backup);
                 else File.Move(temp,path);
             }
             finally { if (created && File.Exists(temp)) File.Delete(temp); }
             Name=Path.GetFileNameWithoutExtension(path);
-            IsLegacy=false;
+            format=CurrentFormat;
+            SourceEncoding="UTF-8";
             ImportWarning=null;
+            ConvertedSequenceHold=false;
+            return backup;
         }
     }
 }

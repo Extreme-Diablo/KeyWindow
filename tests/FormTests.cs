@@ -188,6 +188,70 @@ namespace KeyWindow
                 }
             }finally{if(File.Exists(file))File.Delete(file);}
         }
+        static void TestRevertedEdits()
+        {
+            string file=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"Edits-"+Guid.NewGuid().ToString("N")+".ini");
+            try{
+                using(var m=new MainForm()){
+                    Get<Timer>(m,"timer").Stop();
+                    var random=Get<CheckBox>(m,"random");
+                    var modified=Get<Label>(m,"modified");
+                    random.Checked=false;
+                    random.Checked=true;
+                    Expect(!Get<bool>(m,"dirty") && modified.Text=="","Restoring a new profile clears the unsaved marker");
+
+                    var profile=TestProfiles.WithRules();
+                    profile.Sequences.Add(new KeySequence{Slot=2,Trigger=Keys.F5,Steps={new SequenceStep{Key=Keys.A,WaitMs=100}}});
+                    profile.Save(file);
+                    m.Display(Profile.Read(file),file);
+                    var interval=Get<RuleRow[]>(m,"rules")[0].Interval;
+                    Expect(!Get<bool>(m,"dirty") && interval.Milliseconds==500,"Opening a profile establishes a clean baseline");
+                    interval.Milliseconds=600;
+                    random.Checked=false;
+                    interval.Milliseconds=500;
+                    Expect(Get<bool>(m,"dirty") && modified.Text!="","Restoring one of two edits leaves the other unsaved");
+                    random.Checked=true;
+                    Expect(!Get<bool>(m,"dirty") && modified.Text=="","Restoring both edits clears the unsaved marker");
+                    interval.Text="";
+                    Expect(!Get<bool>(m,"valid") && Get<bool>(m,"dirty"),"An invalid edit still needs a discard decision");
+                    interval.Text="0500";
+                    Expect(Get<bool>(m,"valid") && !Get<bool>(m,"dirty"),"Restoring the same numeric interval clears the invalid edit");
+
+                    var mode=Get<Choice[]>(m,"modes")[1];
+                    var steps=Get<List<SequenceStep>[]>(m,"steps")[1];
+                    mode.SelectedIndex=1;
+                    Expect(Get<bool>(m,"dirty"),"Changing a sequence mode marks the profile unsaved");
+                    steps[0].WaitMs=200;
+                    mode.SelectedIndex=0;
+                    Expect(Get<bool>(m,"dirty"),"Restoring a sequence mode cannot hide an edited step");
+                    var apply=typeof(MainForm).GetMethod("ApplySequence",Private);
+                    var original=new KeySequence{Trigger=Keys.F5,Steps={new SequenceStep{Key=Keys.A,WaitMs=100}}};
+                    apply.Invoke(m,new object[]{1,original});
+                    Expect(!Get<bool>(m,"dirty"),"Equivalent replacement steps restore the original sequence");
+                    apply.Invoke(m,new object[]{1,null});
+                    Expect(Get<bool>(m,"dirty") && Get<bool>(m,"valid"),"Clearing a sequence is a complete edit");
+                    apply.Invoke(m,new object[]{1,original});
+                    Expect(!Get<bool>(m,"dirty") && (bool)typeof(MainForm).GetMethod("DiscardOrSave",Private).Invoke(m,null),
+                        "Restoring a deleted sequence skips the save prompt");
+
+                    interval.Milliseconds=700;
+                    try{
+                        m.WriteFile(Path.Combine(Path.GetDirectoryName(file),"INPUT.ini"));
+                        throw new Exception("The protected filename was accepted");
+                    }catch(InvalidDataException){}
+                    Expect(Get<bool>(m,"dirty"),"A failed save keeps the edited value unsaved");
+                    interval.Milliseconds=500;
+                    Expect(!Get<bool>(m,"dirty"),"A failed save leaves the old comparison value intact");
+                    interval.Milliseconds=700;
+                    m.WriteFile(file);
+                    Expect(!Get<bool>(m,"dirty"),"Saving clears pending edits");
+                    interval.Milliseconds=500;
+                    Expect(Get<bool>(m,"dirty"),"The old interval differs from the last saved value");
+                    interval.Milliseconds=700;
+                    Expect(!Get<bool>(m,"dirty") && modified.Text=="","Restoring the last saved interval clears the unsaved marker");
+                }
+            }finally{if(File.Exists(file))File.Delete(file);}
+        }
         static void PaintCheck(CheckBox check,Bitmap image,bool fresh)
         {
             using(var graphics=Graphics.FromImage(image))
@@ -408,8 +472,6 @@ namespace KeyWindow
                 m.Display(p,null);
                 string file=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"테스트.연속키.ini");
                 m.WriteFile(file);
-                // Even a profile that previously opted in must ignore triggers outside the target.
-                File.AppendAllText(file,"BackgroundTriggers=1\r\n",System.Text.Encoding.Unicode);
                 m.Display(Profile.Read(file),file);
                 File.Delete(file);
                 p=m.ReadEditor();
@@ -490,6 +552,16 @@ namespace KeyWindow
                     "Shared start/stop key held from another app cannot stop the run");
                 Sample(m,1005,true);Sample(m,1020,true,Keys.Oem3);
                 Expect(!Get<Engine>(m,"engine").Running && Held(receiver)=="—","Shared start/stop key stops on the next press");
+
+                // BackgroundTriggers was only available in v1. Exercise it in a genuine old file.
+                File.WriteAllText(file,"[SETTING]\r\nWindow=디아블로 IV\r\nKeyStart=VK_F1\r\nKeyStop01=VK_F2\r\n"+
+                    "[KeyWindow]\r\nFormatVersion=1\r\nBackgroundTriggers=1\r\nTrigger1=VK_F5\r\nSteps1=A:100\r\n",
+                    System.Text.Encoding.Unicode);
+                try { m.Display(Profile.Read(file),file); }
+                finally { File.Delete(file); }
+                Bind(m,receiver);
+                Sample(m,1050,false);Sample(m,1070,false,Keys.F5);
+                Expect(Get<Engine>(m,"engine")==null && Held(receiver)=="—","A v1 opt-in cannot start a sequence outside the target");
             }
         }
         [STAThread] public static int Main()
@@ -500,6 +572,7 @@ namespace KeyWindow
                 RunTests();
                 TestMouseFields();
                 TestExtraStartsAndDuplicates();
+                TestRevertedEdits();
                 TestStyles();
                 TestOptionRepaint();
                 return 0;

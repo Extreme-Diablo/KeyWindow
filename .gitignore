@@ -5,6 +5,8 @@
 /KeyWindow.recovery.*.tmp
 /log/
 *.ini
+*.ini.bak
+*.ini.*.bak
 !/ini/연속키 예제.ini
 
 # 빌드 및 테스트 결과

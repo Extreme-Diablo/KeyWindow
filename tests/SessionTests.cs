@@ -100,6 +100,50 @@ namespace KeyWindow
                 Directory.Delete(sub,false);
             }
         }
+        static void TestLegacySave(string dir)
+        {
+            string state=Path.Combine(dir,"import.state");
+            string file=Path.Combine(dir,"기존 설정.ini");
+            string backups=Path.GetFileName(file)+"*.bak";
+            try{
+                File.WriteAllText(file,"[SETTING]\r\nWindow=디아블로 IV\r\nKeyStart=VK_F8\r\nKeyStop01=VK_F2\r\n"+
+                    "KeySkillBoost1=VK_LBUTTON\r\nCheckStartBoost1=1\r\nUseRandom=0\r\n",System.Text.Encoding.Unicode);
+                byte[] original=File.ReadAllBytes(file);
+                using(var form=Launch(state)){
+                    form.Display(Profile.Read(file),file);
+                    Field<CheckBox>(form,"random").Checked=true;
+                    Field<CheckBox>(form,"random").Checked=false;
+                    Check(!Field<bool>(form,"dirty") && !File.Exists(file+".bak") && original.SequenceEqual(File.ReadAllBytes(file)),
+                        "Undoing an INPUT edit compares supported settings without converting the original");
+                    Field<CheckBox>(form,"random").Checked=true;
+                    Check(Field<bool>(form,"dirty") && original.SequenceEqual(File.ReadAllBytes(file)) &&
+                        !File.Exists(file+".bak"),"Editing an imported profile leaves the source untouched until Save");
+                    form.WriteFile(file);
+                    Check(form.Text=="기존 설정" && !Field<bool>(form,"dirty") && Field<string>(form,"path")==file &&
+                        original.SequenceEqual(File.ReadAllBytes(file+".bak")) && File.ReadAllLines(file).Contains("FormatVersion=2"),
+                        "Saving at the original path converts the INI with a byte-identical backup and keeps the title");
+                    form.Close();
+                }
+                var session=WindowSession.Read(state);
+                Check(session.LastIni==file && session.RecentFiles.SequenceEqual(new[]{file}),
+                    "Only the converted INI appears in the last and recent paths");
+                using(var form=Launch(state)){
+                    var p=form.ReadEditor();
+                    Check(!p.IsLegacy && p.Start==Keys.F8 && p.RandomEnabled && RecentPaths(form).Single()==file,
+                        "Restart restores the native profile and the edit made before conversion");
+                    Field<CheckBox>(form,"random").Checked=false;
+                    form.WriteFile(file);
+                    Check(!Profile.Read(file).RandomEnabled && original.SequenceEqual(File.ReadAllBytes(file+".bak")) &&
+                        Directory.GetFiles(dir,backups).Length==1,"Later edits save normally and keep only the original backup");
+                    form.Close();
+                }
+            }
+            finally{
+                File.Delete(state);
+                File.Delete(file);
+                foreach(string backup in Directory.GetFiles(dir,backups))File.Delete(backup);
+            }
+        }
         static bool EmptyFileLoaded(MainForm f)
         {
             var p=f.ReadEditor();
@@ -332,7 +376,7 @@ namespace KeyWindow
             string second=Path.Combine(dir,"다른 이름.버전=2.ini");
             string example=Path.Combine(dir,"ini","연속키 예제.ini");
             Directory.CreateDirectory(dir);
-            try { TestRecentFiles(dir);Test(state,first,second,example);PortablePaths(dir);SessionOptions(state);return 0; }
+            try { TestRecentFiles(dir);TestLegacySave(dir);Test(state,first,second,example);PortablePaths(dir);SessionOptions(state);return 0; }
             catch(Exception ex){Console.Error.WriteLine("FAIL "+ex);return 1;}
             finally
             {

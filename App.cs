@@ -472,6 +472,7 @@ namespace KeyWindow
         readonly CaptionLabel state,meter,modified;
         readonly HashSet<Keys> pressed=new HashSet<Keys>();
         Profile profile;
+        string savedSettings;
         Target target,savedGame;
         Engine engine;
         GameDisplay runDisplay;
@@ -631,11 +632,7 @@ namespace KeyWindow
             try{
                 var loaded=Profile.Read(file);
                 Display(loaded,file,previous==null || previous.RecentFiles==null);
-                activity.Write(action,Path.GetFileName(file));
-                if(!string.IsNullOrEmpty(loaded.ImportWarning)){
-                    activity.Write("설정 경고",loaded.ImportWarning);
-                    SetNote(loaded.ImportWarning,true);
-                }
+                LogProfile(action,file,loaded);
             }
             catch(Exception e){
                 activity.Write("오류",action+" 실패 · "+Path.GetFileName(file)+" · "+e.Message);
@@ -741,9 +738,7 @@ namespace KeyWindow
                 using(var d=new SequenceDialog(i+1,triggers[i].Value,steps[i],
                     (key,step)=>KeyConflict(key,triggers[i],step,i))){
                     if(d.ShowDialog(this)!=DialogResult.OK)return;
-                    steps[i]=d.Result.Steps;
-                    triggers[i].Value=d.Result.Trigger;
-                    Changed(null,EventArgs.Empty);
+                    ApplySequence(i,d.Result);
                 }
             }finally{busy=false;ResetSample();}
         }
@@ -752,10 +747,24 @@ namespace KeyWindow
             if(Active)return;
             if(steps[i].Count>0 && MessageBox.Show(this,"연속 키 "+(i+1)+"의 실행 키와 순서를 모두 지울까요?","연속 키 지우기",
                 MessageBoxButtons.YesNo,MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;
-            steps[i].Clear();
-            modes[i].SelectedIndex=0;
-            triggers[i].Value=Keys.None;
+            ApplySequence(i,null);
+        }
+        void ApplySequence(int i,KeySequence sequence)
+        {
+            // Validate only the complete edit, after all fields have been updated.
+            painting=true;
+            try{
+                steps[i]=sequence==null ? new List<SequenceStep>() : sequence.Steps;
+                if(sequence==null)modes[i].SelectedIndex=0;
+                triggers[i].Value=sequence==null ? Keys.None : sequence.Trigger;
+            }finally{painting=false;}
             Changed(null,EventArgs.Empty);
+        }
+        void RememberSettings()
+        {
+            // Compare the values that would be saved, independent of the original INI format.
+            savedSettings=profile.Serialize();
+            valid=true;invalid=null;dirty=false;
         }
         static bool MatchesGame(Target game,string title)
         {
@@ -788,14 +797,15 @@ namespace KeyWindow
                 for(int i=0;i<extraStarts.Length;i++)extraStarts[i].Value=p.ExtraStarts.ElementAtOrDefault(i);
                 for(int i=0;i<stops.Length;i++)stops[i].Value=p.Stops.ElementAtOrDefault(i);
                 for(int i=0;i<pauses.Length;i++)pauses[i].Value=p.Pauses.ElementAtOrDefault(i);
-                var all=p.Rules.Concat(p.DisabledRules).ToArray();
+                var all=p.RuleRows();
                 for(int i=0;i<rules.Length;i++){
-                    var rule=all.FirstOrDefault(r=>r.Slot==i+1) ?? all.Skip(i).FirstOrDefault(r=>r.Slot==0);
+                    var rule=all[i];
                     rules[i].Load(rule,rule!=null && p.DisabledRules.Contains(rule));
                     rules[i].SetAvailability(p.RandomEnabled);
                 }
+                var sequences=p.SequenceRows();
                 for(int i=0;i<steps.Length;i++){
-                    var s=p.Sequences.FirstOrDefault(r=>r.Slot==i+1) ?? p.Sequences.Skip(i).FirstOrDefault(r=>r.Slot==0);
+                    var s=sequences[i];
                     triggers[i].Value=s==null ? Keys.None : s.Trigger;
                     steps[i]=s==null ? new List<SequenceStep>() : new List<SequenceStep>(s.Steps);
                     modes[i].SelectedIndex=s==null || s.Type==0 ? 0 : 1;
@@ -803,7 +813,7 @@ namespace KeyWindow
                 }
                 window.SelectedItem=p.Window;
                 random.Checked=p.RandomEnabled;
-                valid=true;invalid=null;dirty=false;
+                RememberSettings();
             }finally{painting=false;}
             if(remember && file!=null)RememberFile(lastIni);
             if(p.ConvertedSequenceHold)
@@ -816,7 +826,7 @@ namespace KeyWindow
         {
             var starts=new[]{start}.Concat(extraStarts).Select(k=>k.Value).Where(k=>k!=Keys.None).ToArray();
             var p=new Profile{Name=Text,Start=starts.FirstOrDefault(),Window=window.Text,RandomEnabled=random.Checked,
-                MinPress=profile.MinPress,MaxPress=profile.MaxPress,IsLegacy=profile.IsLegacy};
+                MinPress=profile.MinPress,MaxPress=profile.MaxPress};
             p.ExtraStarts.AddRange(starts.Skip(1));
             p.Stops.AddRange(stops.Select(k=>k.Value).Where(k=>k!=Keys.None));
             p.Pauses.AddRange(pauses.Select(k=>k.Value).Where(k=>k!=Keys.None));
@@ -834,8 +844,6 @@ namespace KeyWindow
         void Changed(object sender,EventArgs args)
         {
             if(painting || Active)return;
-            if(!dirty)activity.Write("설정 변경","현재 프로필 편집");
-            dirty=true;
             if(sender==window){
                 if(target!=null && !target.Demo)ResetBinding("대상 프로그램 변경");
                 if(!MatchesGame(savedGame,window.Text))savedGame=null;
@@ -853,6 +861,12 @@ namespace KeyWindow
                 if(valid || invalid!=e.Message)activity.Write("설정 확인",e.Message);
                 valid=false;invalid=e.Message;
                 SetNote(invalid,true);
+            }
+            bool changed=!valid || profile.Serialize()!=savedSettings;
+            if(dirty!=changed){
+                dirty=changed;
+                if(dirty)activity.Write("설정 변경","현재 프로필 편집");
+                else activity.Write("설정 되돌림","편집 전 설정과 일치");
             }
             UpdateView();
         }
@@ -916,6 +930,13 @@ namespace KeyWindow
             BuildRecentMenu();
             recentMenu.Show(recent,Point.Empty,ToolStripDropDownDirection.AboveRight);
         }
+        void LogProfile(string action,string file,Profile loaded)
+        {
+            string name=Path.GetFileName(file);
+            activity.Write(action,name+" · "+loaded.FormatName+" · "+loaded.SourceEncoding);
+            if(!string.IsNullOrEmpty(loaded.ImportWarning))
+                activity.Write("설정 경고",name+" · "+loaded.ImportWarning);
+        }
         void FileCommand(string cmd,string file=null)
         {
             if(Active || busy || Returning)return;
@@ -925,19 +946,14 @@ namespace KeyWindow
                 if(!DiscardOrSave())return;
                 if(cmd=="new"){Display(Profile.Empty(),null);activity.Write("새 설정","빈 프로필 생성");return;}
                 if(file==null){
-                    using(var d=new OpenFileDialog{Filter="INPUT 설정 (*.ini)|*.ini",Title="설정 열기",RestoreDirectory=true,InitialDirectory=folder}){
+                    using(var d=new OpenFileDialog{Filter="KeyWindow 및 INPUT 설정 (*.ini)|*.ini",Title="설정 열기",RestoreDirectory=true,InitialDirectory=folder}){
                         if(d.ShowDialog(this)!=DialogResult.OK)return;
                         file=d.FileName;
                     }
                 }
                 var next=Profile.Read(file);
                 Display(next,file);
-                activity.Write(cmd=="recent" ? "최근 파일 열기" : "설정 열기",Path.GetFileName(file)+(next.IsLegacy ? " · 기존 INPUT 형식" : ""));
-                if(!string.IsNullOrEmpty(next.ImportWarning)){
-                    activity.Write("설정 경고",next.ImportWarning);
-                    SetNote("일부 설정을 제외했습니다. 원본은 보존되며 새 이름으로 저장합니다.",true);
-                    MessageBox.Show(this,next.ImportWarning+"\n\n새 이름으로 저장하세요. 원본은 변경되지 않습니다.","INI 가져오기",MessageBoxButtons.OK,MessageBoxIcon.Information);
-                }
+                LogProfile(cmd=="recent" ? "최근 파일 열기" : "설정 열기",file,next);
             }catch(Exception e){
                 activity.Write("오류","설정 열기 실패 · "+e.Message);
                 if(cmd=="recent" && (e is FileNotFoundException || e is DirectoryNotFoundException)){
@@ -950,25 +966,26 @@ namespace KeyWindow
         internal void WriteFile(string file)
         {
             var copy=ReadEditor();
-            copy.Save(file);
-            activity.Write("설정 저장",Path.GetFileName(file));
+            string backup=copy.Save(file);
+            if(backup!=null)activity.Write("설정 백업",Path.GetFileName(backup));
+            LogProfile("설정 저장",file,copy);
             path=Path.GetFullPath(file);
             lastIni=path;
             RememberFile(path);
             folder=Path.GetDirectoryName(path);
             profile=copy;
             Text=Path.GetFileNameWithoutExtension(path);
-            dirty=false;valid=true;invalid=null;
-            SetNote(Path.GetFileName(path)+" 저장 완료",false);
+            RememberSettings();
+            SetNote(Path.GetFileName(path)+" 저장 완료"+(backup==null ? "" : " · 원본 백업 "+Path.GetFileName(backup)),false);
             UpdateView();
         }
         bool SaveFile(bool choose)
         {
+            string file=path;
             try{
-                string file=path;
-                if(choose || file==null || profile.IsLegacy){
-                    using(var d=new SaveFileDialog{DefaultExt="ini",AddExtension=true,Filter="INPUT 설정 (*.ini)|*.ini",
-                        Title="설정 저장",OverwritePrompt=true,InitialDirectory=profile.IsLegacy ? AppDomain.CurrentDomain.BaseDirectory : folder,
+                if(choose || file==null){
+                    using(var d=new SaveFileDialog{DefaultExt="ini",AddExtension=true,Filter="KeyWindow 설정 (*.ini)|*.ini",
+                        Title="설정 저장",OverwritePrompt=true,InitialDirectory=folder,
                         FileName=Text+".ini",RestoreDirectory=true}){
                         if(d.ShowDialog(this)!=DialogResult.OK)return false;
                         file=d.FileName;
@@ -977,7 +994,7 @@ namespace KeyWindow
                 WriteFile(file);
                 return true;
             }catch(Exception e){
-                activity.Write("오류","설정 저장 실패 · "+e.Message);
+                activity.Write("오류","설정 저장 실패 · "+Path.GetFileName(file)+" · "+e.Message);
                 SetNote(e.Message,true);
                 MessageBox.Show(this,e.Message,"저장하지 못했습니다",MessageBoxButtons.OK,MessageBoxIcon.Warning);
                 return false;

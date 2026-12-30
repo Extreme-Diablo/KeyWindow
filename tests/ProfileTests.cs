@@ -15,6 +15,17 @@ class Test
         throw new Exception("Unexpectedly accepted "+label);
     }
 
+    static string NativeText(string path)
+    {
+        string text=new UTF8Encoding(false,true).GetString(File.ReadAllBytes(path));
+        Check(text.StartsWith("[KeyWindow]\nFormatVersion=2\n",StringComparison.Ordinal) &&
+            !text.Contains('\r') && text.EndsWith("\n",StringComparison.Ordinal) && !text.Contains("\n["),
+            "single KeyWindow v2 section, strict UTF-8 without BOM and LF");
+        Check(!text.Contains("Boost") && !text.Contains("ClickPass") && !text.Contains("EnableLogOut") &&
+            !text.Contains("BackgroundTriggers") && !text.Contains("=\n"),"omit INPUT options and empty assignments");
+        return text;
+    }
+
     static void Original(string original, string path)
     {
         Profile p=Profile.Read(original), q=TestProfiles.WithRules();
@@ -34,10 +45,9 @@ class Test
             else Check(a.Hold==b.Hold && a.Interval==b.Interval && a.RandomMs==b.RandomMs && a.PressMs==b.PressMs,"legacy timing");
         }
         p.Save(path);
-        byte[] bytes=File.ReadAllBytes(path);
-        Check(bytes[0]==255 && bytes[1]==254,"UTF-16LE BOM");
+        NativeText(path);
         Check(!p.IsLegacy && !Profile.Read(path).IsLegacy,"version after saving");
-        Console.WriteLine("PASS original INPUT profile, D4 hold, UTF16 and native section");
+        Console.WriteLine("PASS original INPUT profile, D4 hold and KeyWindow UTF-8 output");
     }
     static void Fixtures(string path)
     {
@@ -58,24 +68,36 @@ class Test
         Profile p=Profile.Read(path);
         Check(p.Pauses.SequenceEqual(new[]{Keys.NumPad1,Keys.Left,Keys.D2,Keys.A,Keys.ControlKey}),"VK and UTF16");
         File.WriteAllText(path,text+"TypeSkill7=2\nKeySkill7=VK_LBUTTON\nTimeSkill7=200\n",Encoding.Unicode);
+        var first=File.ReadAllBytes(path);
         p=Profile.Read(path);
         Check(p.DisabledRules.Single().Key==Keys.LButton && p.Rules.Count==1,"disabled mouse not an action");
         p.Save(path);
+        Check(first.SequenceEqual(File.ReadAllBytes(path+".bak")),"back up INPUT even with no omitted options");
         p=Profile.Read(path);
         Check(p.DisabledRules.Single().Slot==7 && p.DisabledRules[0].Interval==200,"legacy disabled details");
         p.Rules.Add(p.DisabledRules[0]);
         p.DisabledRules.Clear();
         p.Save(path);
         Check(Profile.Read(path).Rules.Single(r=>r.Slot==7).Key==Keys.LButton,"enable an old mouse row");
+        Check(first.SequenceEqual(File.ReadAllBytes(path+".bak")) && !File.Exists(path+".1.bak"),
+            "repeated native saves leave the original backup alone");
         string imported=text.Replace("VK_F1","VK_XBUTTON1").Replace("VK_F2","VK_XBUTTON2")
             +"KeyPause3=VK_LBUTTON\nKeySkill2=VK_RBUTTON\nTypeSkill2=1\nKeySkillBoost3=F\nClickPass1=area\nEnableLogOut=1\n";
         File.WriteAllText(path,imported,Encoding.Unicode);
+        var second=File.ReadAllBytes(path);
         p=Profile.Read(path);
-        Check(p.IsLegacy && p.ImportWarning!=null && p.ImportWarning.Contains("마우스 영역 제외") &&
+        Check(p.IsLegacy && p.ImportWarning!=null && p.ImportWarning.Contains("단일 키 제외") &&
+            p.ImportWarning.Contains("마우스 영역 제외") && p.ImportWarning.Contains("INPUT 로그 출력 설정 제외") &&
             p.Start==Keys.XButton1 && p.Stops.Single()==Keys.XButton2 && p.Pauses.Single()==Keys.LButton &&
             p.Rules.Single(r=>r.Slot==2).Key==Keys.RButton && p.DisabledRules.Count==0,"legacy omissions preserve buttons");
-        Reject(()=>p.Save(path),"overwrite legacy profile with omitted options");
-        Check(File.ReadAllText(path)==imported,"legacy source unchanged");
+        p.Save(path);
+        Check(first.SequenceEqual(File.ReadAllBytes(path+".bak")) && second.SequenceEqual(File.ReadAllBytes(path+".1.bak")),
+            "an occupied backup name preserves both distinct INPUT originals");
+        NativeText(path);
+        var converted=Profile.Read(path);
+        Check(!p.IsLegacy && p.ImportWarning==null && !converted.IsLegacy && converted.ImportWarning==null &&
+            converted.Pauses.Single()==Keys.LButton && converted.Rules.Single(r=>r.Slot==2).Key==Keys.RButton,
+            "unsupported options are dropped once, supported buttons survive");
         File.Delete(path);
         Console.WriteLine("PASS legacy disabled rows, unsupported option import, VK names and invalid inputs");
     }
@@ -96,7 +118,7 @@ class Test
         seq.Steps.Add(new SequenceStep { Key=Keys.MButton, WaitMs=200 });
         p.Sequences.Add(seq);
         p.Save(path);
-        string text=File.ReadAllText(path);
+        string text=NativeText(path);
         Check(text.Contains("ExtraStart2=VK_LBUTTON") && text.Contains("Trigger1=VK_RBUTTON") &&
             text.Contains("Steps1=A:100,VK_MBUTTON:200"),"stable mouse VK names");
         var q=Profile.Read(path);
@@ -107,6 +129,38 @@ class Test
         q.Pauses.Add(Keys.XButton2);
         Reject(q.Validate,"mouse pause duplicates stop");
         Console.WriteLine("PASS mouse buttons in INPUT controls, rules, extra starts, sequences and duplicate checks");
+    }
+    static void InputEncodings(string folder)
+    {
+        const string title="디아블로 IV 한글 창";
+        const string input="[SETTING]\r\nKeyStart=VK_F1\r\nKeyStop01=VK_F2\r\nWindow="+title;
+        var korean=Encoding.GetEncoding(949,EncoderFallback.ExceptionFallback,DecoderFallback.ExceptionFallback);
+        foreach(var encoding in new[]{Encoding.Unicode,Encoding.BigEndianUnicode,new UTF8Encoding(true),new UTF8Encoding(false),korean})
+        {
+            byte[] bom=encoding.GetPreamble();
+            string label=encoding.CodePage+"-"+bom.Length;
+            string path=Path.Combine(folder,"encoding-"+label+".ini");
+            byte[] original=bom.Concat(encoding.GetBytes(input)).ToArray();
+            File.WriteAllBytes(path,original);
+            var p=Profile.Read(path);
+            Check(p.IsLegacy && p.Window==title,"decode Korean INPUT "+label);
+            p.Save(path);
+            Check(original.SequenceEqual(File.ReadAllBytes(path+".bak")) &&
+                NativeText(path).Contains("Window="+title+"\n") && Profile.Read(path).Window==title,
+                "preserve backup bytes and Korean title after UTF-8 conversion "+label);
+        }
+        // The first body is valid CP949, but its explicit BOM forbids falling back to CP949.
+        string damaged=Path.Combine(folder,"damaged.ini");
+        foreach(var bytes in new[]{new UTF8Encoding(true).GetPreamble().Concat(korean.GetBytes(input)).ToArray(),
+            Encoding.ASCII.GetBytes(input.Replace(title,"Example")).Concat(new byte[]{0x81}).ToArray()})
+        {
+            File.WriteAllBytes(damaged,bytes);
+            Reject(()=>Profile.Read(damaged),"invalid text encoding");
+            Reject(()=>Profile.Empty().Save(damaged),"overwrite corrupt text");
+            Check(bytes.SequenceEqual(File.ReadAllBytes(damaged)) && !File.Exists(damaged+".bak"),
+                "undecodable source survives attempted conversion");
+        }
+        Console.WriteLine("PASS Korean UTF-16 LE/BE, UTF-8 with and without BOM, CP949 and malformed input");
     }
     static void InputCompatibility(string folder)
     {
@@ -144,14 +198,21 @@ class Test
             var original=File.ReadAllBytes(source);
             var log=Profile.Read(source);
             Check(log.ImportWarning!=null && log.ImportWarning.Contains("INPUT 로그 출력 설정 제외"),"log output warning");
-            Reject(()=>log.Save(source),"overwrite profile with external log output");
-            Check(original.SequenceEqual(File.ReadAllBytes(source)),"preserved INPUT log output option");
-            Console.WriteLine("PASS invalid press ranges rejected and INPUT log output warning protects the original");
+            File.Delete(saved);
+            log.Save(saved);
+            NativeText(saved);
+            Check(original.SequenceEqual(File.ReadAllBytes(source)) && !File.Exists(source+".bak") && !File.Exists(saved+".bak"),
+                "Save As to a new file keeps the INPUT source intact without any backup");
+            Profile.Empty().Save(source);
+            Check(original.SequenceEqual(File.ReadAllBytes(source+".bak")) && Profile.Read(source).Window==Profile.Empty().Window,
+                "Save As over another INPUT file backs up the destination, even for a new profile");
+            Console.WriteLine("PASS invalid press ranges rejected, INPUT import and Save As protect the correct file");
         }
         finally
         {
             File.Delete(saved);
             File.Delete(source);
+            File.Delete(source+".bak");
             File.Delete(system);
             Directory.Delete(dir);
         }
@@ -190,18 +251,28 @@ class Test
         KeyRule a=q.Rules.Single(r=>r.Key==Keys.A);
         Check(a.Slot==2 && a.Interval==520 && a.Pause && a.RandomMs==76 && a.Delay==45 && a.PressMs==35,"mixed rows");
         Check(!q.RandomEnabled && q.MinPress==23 && q.MaxPress==68 && q.Sequences.Single().Slot==4,"native settings");
-        string setting=File.ReadAllText(path);
-        Check(!setting.Contains("BackgroundTriggers"),"new profiles omit the old background trigger option");
-        Check(setting.Contains("TypeSkill8=2") && setting.Contains("KeyStart=VK_F2") && setting.Contains("SequenceType4=2") && setting.Contains("KeySkillBoost4=\r\n")
-            && setting.Contains("ClickPass20=\r\n") && setting.Contains("Steps4=A:200,VK_OEM_COMMA:20,A:0"),"native and original names");
-        File.WriteAllText(path,setting.Replace("SequenceType4=2","SequenceType4=1"),Encoding.Unicode);
+        string setting=NativeText(path);
+        Check(setting.Contains("TypeSkill8=2") && setting.Contains("KeyStart=VK_F2") && setting.Contains("SequenceType4=2") &&
+            setting.Contains("Steps4=A:200,VK_OEM_COMMA:20,A:0") && !setting.Contains("KeySkill3="),"sparse native rules and sequences");
+        const string v1="[SETTING]\r\nWindow=디아블로 IV\r\nKeyStart=VK_F2\r\nKeyStop01=VK_F8\r\nKeySkill2=A\r\nTimeSkill2=520\r\n"+
+            "[KeyWindow]\r\nFormatVersion=1\r\nExtraStart2=VK_XBUTTON1\r\nMinPress=23\r\nMaxPress=68\r\nPressMs2=35\r\n"+
+            "Trigger4=VK_F9\r\nSequenceType4=1\r\nSteps4=A:200,VK_OEM_COMMA:20,A:0\r\n";
+        File.WriteAllText(path,v1,Encoding.Unicode);
+        var before=File.ReadAllBytes(path);
         var old=Profile.Read(path);
+        Check(!old.IsLegacy && before.SequenceEqual(File.ReadAllBytes(path)) && !File.Exists(path+".bak"),
+            "opening a v1 KeyWindow profile is read-only");
         var converted=old.Sequences.Single();
         Check(old.ConvertedSequenceHold && converted.Type==2 && converted.Trigger==Keys.F9 && converted.Steps[1].WaitMs==20,
             "retired sequence hold becomes disabled with the steps intact");
         old.Save(path);
-        Check(!Profile.Read(path).ConvertedSequenceHold && File.ReadAllText(path).Contains("SequenceType4=2"),"converted INI remains disabled");
-        Console.WriteLine("PASS legacy sequence hold loads disabled, preserves steps and saves disabled");
+        var upgraded=Profile.Read(path);
+        Check(before.SequenceEqual(File.ReadAllBytes(path+".bak")) && NativeText(path).Contains("Window=디아블로 IV\n") &&
+            !upgraded.ConvertedSequenceHold && upgraded.Sequences.Single().Type==2 && upgraded.Sequences[0].Slot==4 &&
+            upgraded.Sequences[0].Steps[1].Key==Keys.Oemcomma && upgraded.ExtraStarts.Single()==Keys.XButton1 &&
+            upgraded.MinPress==23 && upgraded.MaxPress==68 && upgraded.Rules.Single().PressMs==35,
+            "v1 backup and UTF-8 migration preserve disabled sequence, Korean title, timings and buttons");
+        Console.WriteLine("PASS v1 migration, UTF-8 Korean text and retired sequence hold saved disabled");
         var supported=Enum.GetValues(typeof(Keys)).Cast<Keys>().Where(Profile.IsSupported).Distinct().ToList();
         foreach(Keys k in supported)
         {
@@ -225,11 +296,9 @@ class Test
         Check(p.StartKeys.SequenceEqual(new[]{Keys.F1}),"default single start");
         p.ExtraStarts.AddRange(new[]{Keys.D7,Keys.LControlKey,Keys.RControlKey,Keys.F12});
         p.Save(path);
-        string text=File.ReadAllText(path);
-        int section=text.IndexOf("[KeyWindow]",StringComparison.Ordinal);
-        Check(section>0 && text.Substring(0,section).Contains("KeyStart=VK_F1") &&
-            !text.Substring(0,section).Contains("ExtraStart") && text.Substring(section).Contains("ExtraStart2=7") &&
-            text.Substring(section).Contains("ExtraStart5=VK_F12"),"native-only additional starts");
+        string text=NativeText(path);
+        Check(text.Contains("KeyStart=VK_F1") && text.Contains("ExtraStart2=7") &&
+            text.Contains("ExtraStart5=VK_F12"),"native-only additional starts");
         var q=Profile.Read(path);
         Check(q.Start==Keys.F1 && q.StartKeys.SequenceEqual(p.StartKeys) && q.ExtraStarts.Count==4,"five start keys");
         Check(!Profile.Overlaps(Keys.None,Keys.None) && !Profile.Overlaps(Keys.LControlKey,Keys.RControlKey) &&
@@ -245,7 +314,7 @@ class Test
         q.ExtraStarts[3]=Keys.F12;
         q.Pauses.Add(Keys.F12);
         Reject(q.Validate,"pause overlaps extra start");
-        File.WriteAllText(path,text+"ExtraStart6=VK_F9\r\n",Encoding.Unicode);
+        File.WriteAllText(path,text+"ExtraStart6=VK_F9\n",new UTF8Encoding(false));
         Reject(()=>Profile.Read(path),"invalid extra start slot");
         File.WriteAllText(path,"[SETTING]\r\nWindow=Example\r\nKeyStart=VK_F1\r\nKeyStop01=VK_F1\r\n",Encoding.Unicode);
         q=Profile.Read(path);
@@ -289,27 +358,52 @@ class Test
         p.DisabledRules.Add(new KeyRule { Slot=2, Key=Keys.B });
         Reject(p.Validate,"duplicate action slot");
         p.DisabledRules.Clear();
-        File.WriteAllText(path,"[SETTING]\nKeySkillBoost1=F");
-        Reject(()=>p.Save(path),"overwrite unsupported profile");
-        Check(File.ReadAllText(path)=="[SETTING]\nKeySkillBoost1=F","original unsupported data preserved");
+        string native=NativeText(path);
+        foreach(string invalid in new[]{"[SETTING]\nKeySkillBoost1=F",native.Replace("FormatVersion=2","FormatVersion=3"),
+            native+"[SYSTEM]\nKeyUpDelayMin=5\n",native+"[SETTING]\nWindow=Other\nKeyStart=F1\nKeyStop01=F2\n",
+            native+"ExtraStart6=F6\n",native+"KeyStart=F6\n"})
+        {
+            File.WriteAllText(path,invalid,new UTF8Encoding(false));
+            var original=File.ReadAllBytes(path);
+            Reject(()=>p.Save(path),"overwrite malformed, unsupported or mixed profile");
+            Check(original.SequenceEqual(File.ReadAllBytes(path)) && !File.Exists(path+".bak"),
+                "a rejected save leaves the destination untouched");
+        }
         Reject(()=>p.Save(Path.Combine(Path.GetDirectoryName(path),"INPUT.ini")),"overwrite system file");
+        File.WriteAllText(path,"[SETTING]\r\nWindow=Example\r\nKeyStart=VK_F1\r\nKeyStop01=VK_F2\r\n",Encoding.Unicode);
+        before=File.ReadAllBytes(path);
+        var locked=Profile.Read(path);
+        bool failed=false;
+        using(File.Open(path,FileMode.Open,FileAccess.Read,FileShare.Read))
+        {
+            try { locked.Save(path); }
+            catch(IOException) { failed=true; }
+            catch(UnauthorizedAccessException) { failed=true; }
+        }
+        Check(failed && locked.IsLegacy && before.SequenceEqual(File.ReadAllBytes(path)) &&
+            Directory.GetFiles(Path.GetDirectoryName(path),".KeyWindow-*.tmp").Length==0,
+            "failed replacement leaves the imported profile and source usable and no pending writes");
         Console.WriteLine("PASS shared keys, sequence types, limits, protected files and failed-save integrity");
     }
     static void Main(string[] args)
     {
-        string folder=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"ProfileWork");
+        string folder=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"ProfileWork",Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(folder);
-        string path=Path.Combine(folder,Guid.NewGuid().ToString("N")+".ini");
         try
         {
-            if (args.Length>0) Original(args[0],path);
-            Fixtures(path);
+            if (args.Length>0) Original(args[0],Path.Combine(folder,"original.ini"));
+            Fixtures(Path.Combine(folder,"fixtures.ini"));
+            InputEncodings(folder);
             InputCompatibility(folder);
-            MouseButtonsRoundTrip(path);
-            RoundTrip(path);
-            MultipleStarts(path);
-            Integrity(path);
+            MouseButtonsRoundTrip(Path.Combine(folder,"mouse.ini"));
+            RoundTrip(Path.Combine(folder,"한글 프로필.ini"));
+            MultipleStarts(Path.Combine(folder,"starts.ini"));
+            Integrity(Path.Combine(folder,"integrity.ini"));
         }
-        finally { if (File.Exists(path)) File.Delete(path); }
+        finally
+        {
+            foreach(string file in Directory.GetFiles(folder)) File.Delete(file);
+            Directory.Delete(folder);
+        }
     }
 }
