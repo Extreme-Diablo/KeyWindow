@@ -24,6 +24,37 @@ INDEX = Path("p1-integrated-20270101-221803/run-20270101-222557-349863")
 FULL_HASH = "bc38a816858a4e952a026f7103660b19bad92acdfb99c0ee61fd01f782f9284e"
 SIZE_HASH = "7a8b918d1b7eaeb5f60ad49c27dbd2ca7b11131647de422d25a154c92d16ff14"
 
+# Optional full-size regression set. The templates still come only from the
+# original 720p archive. If present, require all four WGC samples.
+PANEL_DIR = "hud-panel-20270102-030355-301"
+PANEL_HASHES = {
+    "screen-20270102-030355-494.png": "48d3a3ee15bba25a954c706bcf4525fbafd8a63047698fbb33fcd27bd7d2cfee",
+    "screen-20270102-030534-435.png": "539414d1001cf2ad758525c3cc0a3b0f001e4753d01b861e293ee13b52c578d5",
+    "screen-20270102-030534-866.png": "b7ec69002f5724e367ce98dd9a8a3df52d015df1f462a1994560be2955e465d4",
+    "screen-20270102-030535-334.png": "52ce39f6ae859e9bf819582eb147f204bd4086f8358bc6fe5968ea590c3912f5",
+}
+MOUNT_DIR = "hud-mounted-20270102-030704-276"
+MOUNT_HASHES = {
+    "screen-20270102-030704-495.png": "cea430a67a51f3e476161142fd76120d256861a8a028a18afddf3af2804725de",
+    "screen-20270102-030704-948.png": "e1884e706d346198f751de65c3f8eabbb54013aa307ecde80fe6fe5bb6f9c860",
+    "screen-20270102-030705-490.png": "9eb943c3d3da45885f6983067fedeed29fdd792935f16f85e32abd3f48c789d2",
+    "screen-20270102-030705-926.png": "67a85f96174d9d42754d32f94295c2e5579a86c176c810be3af1801c580a80c7",
+}
+LEFT_MOUNT_DIR = "hud-mounted-recheck-20270102-031844-942"
+LEFT_MOUNT_HASHES = {
+    "screen-20270102-031845-126.png": "40031e0999a3e866658a425a8d2a732345a59e50a87b59de7879969bf7708c81",
+    "screen-20270102-031845-406.png": "94c8160490d973dbd9831411c4cd21034c24d6cd579da681dc36f8710f63b645",
+    "screen-20270102-031845-687.png": "6604cfc1a2f930ef734ad2000db14a5540399cce3f5d0a24d1cf34830de2dba7",
+    "screen-20270102-031845-981.png": "c737dcf9c62fa2f071b1a16f19f171c145725e36a16d3cac7eb4d9289572a91d",
+}
+TRADE_DIR = "hud-trade-20270102-032101-492"
+TRADE_HASHES = {
+    "screen-20270102-032101-711.png": "505eec53dead1e4a460bb0ad849d441d0b17b9110f7229402d1f0e5798ad5102",
+    "screen-20270102-032102-116.png": "aea94afe4084f79f7a799f6b7bd7d0166f58bf53c0ff4e6b01f76ebcfc26e949",
+    "screen-20270102-032102-522.png": "ea3ba117ba5b0e97d1ca56160cd43e18368f8ef03d5b163118305e4810a36485",
+    "screen-20270102-032102-924.png": "e8a38b4ab5aa3ab57bb66e14701a26a3e02201648167f862e6e409b769d8beab",
+}
+
 # Two independent static features per scene. All samples use 720-unit geometry.
 FEATURES = (
     ("F002", 622, 55, 36, 44),     # Death emblem
@@ -98,8 +129,11 @@ class SceneReplay
                 foreach (HudReading state in Enum.GetValues(typeof(HudReading)))
                 {
                     if (state == HudReading.NoHud || state == HudReading.BarMissing) continue;
-                    if (scene.Refine(state, p, s, w, h) != state)
-                        throw new Exception("Unexpected HUD override for " + state);
+                    bool overlay = state == HudReading.Field || state == HudReading.Town ||
+                                   state == HudReading.Uncertain || state == HudReading.Empty;
+                    var expected = overlay && forced == HudReading.Inventory ? HudReading.Inventory : state;
+                    if (scene.Refine(state, p, s, w, h) != expected)
+                        throw new Exception("Incorrect panel priority for " + state);
                 }
             }
             finally { image.UnlockBits(frame); }
@@ -112,6 +146,13 @@ class SceneReplay
 def verify(archive, full):
     sizes = index(archive / INDEX / "sizes.csv", SIZE_HASH)
     extra = []
+    for folder, hashes, group in ((PANEL_DIR, PANEL_HASHES, "inventory"),
+                                  (MOUNT_DIR, MOUNT_HASHES, "center_mount"),
+                                  (LEFT_MOUNT_DIR, LEFT_MOUNT_HASHES, "left_mount"),
+                                  (TRADE_DIR, TRADE_HASHES, "trade_over_town")):
+        if (archive / folder).is_dir():
+            extra.extend({"file": f"{folder}/{name}", "sha256": digest, "group": group}
+                         for name, digest in hashes.items())
     records = full + sizes + extra
     paths = []
     for row in records:
@@ -127,7 +168,7 @@ def verify(archive, full):
                         "HudDetector.cs", "HudScene.cs", source], cwd=PROJECT, check=True)
         result = subprocess.run([exe], cwd=archive, check=True, text=True,
                                 input="\n".join(paths) + "\n", stdout=subprocess.PIPE)
-    labels = {"death": "Death", "inventory": "Inventory", "panels": "Inventory",
+    labels = {"death": "Death", "inventory": "Inventory", "panels": "Inventory", "trade_over_town": "Inventory",
               "PM2_panel": "Inventory", "menu": "Menu", "settings": "Menu"}
     lines = result.stdout.splitlines()
     if len(lines) != len(records):
@@ -135,8 +176,13 @@ def verify(archive, full):
     counts = {}
     for row, line in zip(records, lines):
         initial, refined, forced, missing, layout = line.split()
+        if row.get("group") == "trade_over_town" and initial != "Town":
+            raise ValueError((row["file"], "expected town under trading panel", line))
+        mount_layout = {"center_mount": "C", "left_mount": "L"}.get(row.get("group"))
+        if mount_layout and (initial, layout) != ("Mounted", mount_layout):
+            raise ValueError((row["file"], "expected mount " + mount_layout, line))
         expected = labels.get(row.get("group"))
-        category = expected or "Unchanged"
+        category = expected or (row["group"] if mount_layout else "Unchanged")
         counts[category] = counts.get(category, 0) + 1
         if (refined, forced, missing) != (expected or initial, expected or "NoHud", expected or "BarMissing"):
             raise ValueError((row["file"], expected, line))

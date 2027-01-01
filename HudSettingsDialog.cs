@@ -6,12 +6,13 @@ namespace KeyWindow
 {
     internal sealed class HudSettingsDialog : TrayEditor
     {
-        readonly OptionCheck enabled,town,mounted,inventory,menu,missing,resume,death,verify;
+        readonly OptionCheck enabled,showOsd,town,mounted,inventory,menu,missing,resume,death,verify;
         readonly TimeField interval,confirmations;
         readonly HudPreview preview;
         readonly CaptionLabel result;
         readonly ActionControl ok;
         internal HudSettings Settings { get; private set; }
+        internal string PreviewStatus { get { return preview.CurrentStatus; } }
 
         static OptionCheck Option(Control parent,string text,int x,int y,int width,bool value)
         {
@@ -26,27 +27,29 @@ namespace KeyWindow
             ShowInTaskbar=false;
             MinimizeBox=false;
             StartPosition=FormStartPosition.CenterParent;
-            FitScreen(464,586);
+            FitScreen(464,606);
             Settings=current;
-            enabled=Option(this,"화면 인식 사용",18,12,180,current.Enabled);
-            var side=Caption(this,"가운데 · 왼쪽 HUD 자동 감지",204,12,242,27,Accent,13,true);
+            enabled=Option(this,"화면 인식 사용",18,12,126,current.Enabled);
+            showOsd=Option(this,"OSD 표시",146,12,92,current.ShowOsd);
+            var side=Caption(this,"가운데 · 왼쪽 HUD 자동 감지",240,12,206,27,Accent,13,true);
             side.TextAlign=System.Drawing.ContentAlignment.MiddleRight;
-            Caption(this,"일반 창이 비활성이거나 최소화되면 화면 확인 없이 입력합니다.",18,40,430,24,Muted,13);
+            Caption(this,"OSD는 활성 게임 왼쪽 위에 화면 판정과 입력 상태를 표시합니다.",18,40,430,22,Muted,13);
+            Caption(this,"일반 창이 비활성이거나 최소화되면 화면 확인 없이 입력합니다.",18,62,430,22,Muted,13);
 
-            var conditions=new Frame(this,"활성 게임에서 일시정지",16,70,432,124);
+            var conditions=new Frame(this,"활성 게임에서 일시정지",16,90,432,124);
             town=Option(conditions,"마을",16,24,180,current.PauseTown);
             mounted=Option(conditions,"탈것 탑승",220,24,198,current.PauseMounted);
             inventory=Option(conditions,"인벤토리 / 거래창",16,55,192,current.PauseInventory);
             menu=Option(conditions,"지도 / 메뉴",220,55,198,current.PauseMenu);
             missing=Option(conditions,"HUD가 보이지 않을 때 (로딩 등)",16,86,390,current.PauseMissing);
 
-            var actions=new Frame(this,"재개와 알림",16,201,432,147);
+            var actions=new Frame(this,"재개와 알림",16,221,432,147);
             resume=Option(actions,"사냥터 복귀 시 자동 재개",16,23,397,current.AutoResume);
             death=Option(actions,"캐릭터 사망 시 중지 및 알림",16,53,397,current.StopOnDeath);
             verify=Option(actions,"예약 귀환 후 마을 도착 확인",16,83,397,current.VerifyReturn);
             Caption(actions,"귀환 키를 보낸 뒤 최대 20초간 마을 화면 전환을 확인합니다.",16,111,402,25,Muted,12);
 
-            var timing=new Frame(this,"인식 간격",16,354,432,91);
+            var timing=new Frame(this,"인식 간격",16,374,432,91);
             Caption(timing,"인식 주기",16,23,75,28,Ink,13);
             interval=new TimeField(timing,"인식 주기",95,25,72){MaxLength=4,Milliseconds=current.IntervalMs};
             Caption(timing,"ms",174,23,34,28,Muted,13);
@@ -55,23 +58,23 @@ namespace KeyWindow
             Caption(timing,"회",385,23,32,28,Muted,13);
             Caption(timing,"일시정지·중지는 연속 확인 후 적용하고 사냥터는 바로 인식합니다.",16,54,406,25,Muted,12);
 
-            ActionButton(this,"인식 테스트",16,458,144,34,delegate{
+            ActionButton(this,"인식 테스트",16,478,144,34,delegate{
                 int ms,count;
                 preview.Start(ValidTiming(out ms,out count) ? ms : Settings.IntervalMs);
             });
-            Caption(this,"실시간 게임 화면과 인식 영역을 확인합니다.",172,458,277,34,Ink,13);
-            result=Caption(this,"인식 주기 100~1000 ms  ·  확정 횟수 1~5회",18,495,430,41,Muted,13);
+            Caption(this,"실시간 게임 화면과 인식 영역을 확인합니다.",172,478,277,34,Ink,13);
+            result=Caption(this,"인식 주기 100~1000 ms  ·  확정 횟수 1~5회",18,515,430,41,Muted,13);
             preview=new HudPreview(this,select,text=>Message(text,Ink));
-            ok=ActionButton(this,"확인",270,539,85,34,Save);
+            ok=ActionButton(this,"확인",270,559,85,34,Save);
             ok.SetColors(Primary,OnColor);
             AcceptButton=ok;
-            CancelButton=ActionButton(this,"취소",362,539,86,34,delegate{Finish(DialogResult.Cancel);});
+            CancelButton=ActionButton(this,"취소",362,559,86,34,delegate{Finish(DialogResult.Cancel);});
             EventHandler changed=delegate{
-                conditions.Enabled=actions.Enabled=timing.Enabled=enabled.Checked;
+                showOsd.Enabled=conditions.Enabled=actions.Enabled=timing.Enabled=enabled.Checked;
                 int ms,count;
                 ok.Enabled=!enabled.Checked || ValidTiming(out ms,out count);
                 Message(!ok.Enabled ? "인식 주기는 100~1000 ms, 확정 횟수는 1~5회로 입력하세요." :
-                    !enabled.Checked ? "자동 인식과 귀환 확인이 꺼집니다. 수동 테스트는 가능합니다." :
+                    !enabled.Checked ? "자동 인식과 OSD, 귀환 확인이 꺼집니다. 수동 테스트는 가능합니다." :
                     !resume.Checked ? "자동으로 멈춘 뒤 트레이에서 재개를 눌러야 합니다." :
                     "인식 주기 100~1000 ms  ·  확정 횟수 1~5회",ok.Enabled ? Muted : Amber);
             };
@@ -103,7 +106,7 @@ namespace KeyWindow
                 ms=Settings.IntervalMs;
                 count=Settings.Confirmations;
             }
-            Settings=new HudSettings{Enabled=enabled.Checked,PauseTown=town.Checked,PauseMounted=mounted.Checked,
+            Settings=new HudSettings{Enabled=enabled.Checked,ShowOsd=showOsd.Checked,PauseTown=town.Checked,PauseMounted=mounted.Checked,
                 PauseMissing=missing.Checked,PauseInventory=inventory.Checked,PauseMenu=menu.Checked,
                 AutoResume=resume.Checked,StopOnDeath=death.Checked,VerifyReturn=verify.Checked,
                 IntervalMs=ms,Confirmations=count};
@@ -118,8 +121,10 @@ namespace KeyWindow
             if(Active || Returning || CheckingReturn || busy || choosingTime)return;
             EditSchedule(()=>new HudSettingsDialog(hudSettings,()=>target),dialog=>{
                 hudSettings=dialog.Settings;
+                CloseOsd();
                 activity.Write("화면 인식 설정",hudSettings.Enabled ?
-                    hudSettings.IntervalMs+" ms · 연속 "+hudSettings.Confirmations+"회" : "사용 안 함");
+                    hudSettings.IntervalMs+" ms · 연속 "+hudSettings.Confirmations+"회 · OSD "+
+                    (hudSettings.ShowOsd ? "켜짐" : "꺼짐") : "사용 안 함");
                 UpdateView();
             });
         }

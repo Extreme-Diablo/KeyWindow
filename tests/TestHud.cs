@@ -11,6 +11,7 @@ namespace KeyWindow
         internal HudReading? Reading { get; set; }
         internal long Stamp { get; set; }
         public HudAction Action { get; set; }
+        public string CurrentStatus { get { return Reading.HasValue ? HudSettings.OsdStatus(Reading.Value) : Block; } }
 
         public bool TryLatest(out HudReading reading,out long stamp)
         {

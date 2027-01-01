@@ -1,6 +1,7 @@
 using System;
 using System.Drawing;
 using System.Drawing.Imaging;
+using System.IO;
 using System.Windows.Forms;
 
 namespace KeyWindow
@@ -71,6 +72,78 @@ namespace KeyWindow
                     try{
                         Check(detector.Read(pixels.Scan0,pixels.Stride,size.Width,size.Height)==HudReading.NoHud,
                             "Flat saturated pixels cannot replace the required HUD "+size);
+                    }finally{image.UnlockBits(pixels);}
+                }
+            }
+        }
+
+        // Build small, artificial regions from the embedded weights. No archived
+        // game frames or additional files are needed for the normal test run.
+        static int Level(BinaryReader data) { return 128+data.ReadInt16()/260; }
+
+        static HudReading ReadStrip(Bitmap strip)
+        {
+            var pixels=strip.LockBits(new Rectangle(Point.Empty,strip.Size),ImageLockMode.ReadOnly,
+                PixelFormat.Format32bppArgb);
+            try{
+                bool center;
+                var reading=new HudDetector().ReadStrip(pixels.Scan0,pixels.Stride,strip.Width,strip.Height,out center);
+                if(center)throw new Exception("Expected the left HUD");
+                return reading;
+            }finally{strip.UnlockBits(pixels);}
+        }
+
+        static void MountPriority()
+        {
+            using(var strip=new Bitmap(1280,100))
+            using(var data=new BinaryReader(typeof(HudDetector).Assembly.GetManifestResourceStream("HudTemplates.bin"))){
+                using(var g=Graphics.FromImage(strip)){
+                    g.Clear(Color.Gray);
+                    g.FillRectangle(Brushes.OrangeRed,366,36,28,28);
+                }
+                // Skip clock, left potion and orb. The lower strip starts at y=620.
+                data.BaseStream.Position=4+2*(7*8+22*22+50*28);
+                for(int y=640;y<650;y++)
+                    for(int x=241;x<480;x++){
+                        int v=Level(data);
+                        strip.SetPixel(x,y-620,Color.FromArgb(v,v,v));
+                    }
+                Check(ReadStrip(strip)==HudReading.Field,"Left HUD accepts color in just the fourth skill");
+                data.BaseStream.Position+=2*(22*22+42*26+239*10);
+                for(int y=639;y<659;y++)
+                    for(int x=239;x<259;x++){
+                        int b=Level(data),g=Level(data),r=Level(data);
+                        strip.SetPixel(x,y-620,Color.FromArgb(r,g,b));
+                    }
+                Check(ReadStrip(strip)==HudReading.Mounted,"Left mount overrides a visible stripe and colored fourth skill");
+            }
+        }
+
+        static void PanelPriority()
+        {
+            var scenes=new HudScene();
+            using(var image=new Bitmap(1280,720))
+            using(var data=new BinaryReader(typeof(HudScene).Assembly.GetManifestResourceStream("HudScenes.bin"))){
+                data.ReadUInt32();
+                for(int i=0;i<4;i++){
+                    int x=data.ReadUInt16(),y=data.ReadUInt16(),w=data.ReadUInt16(),h=data.ReadUInt16();
+                    if(i<2){data.BaseStream.Position+=w*h/4;continue;}
+                    for(int row=0;row<h;row+=2)
+                        for(int col=0;col<w;col+=2){
+                            int v=128+data.ReadSByte();
+                            for(int j=0;j<4;j++)
+                                image.SetPixel(x+col+j%2,y+row+j/2,Color.FromArgb(v,v,v));
+                        }
+                    var pixels=image.LockBits(new Rectangle(Point.Empty,image.Size),ImageLockMode.ReadOnly,
+                        PixelFormat.Format32bppArgb);
+                    try{
+                        foreach(var raw in new[]{HudReading.Town,HudReading.Field,HudReading.Mounted}){
+                            var actual=scenes.Refine(raw,pixels.Scan0,pixels.Stride,image.Width,image.Height);
+                            bool panel=i==3 && raw!=HudReading.Mounted;
+                            Check(actual==(panel ? HudReading.Inventory : raw) &&
+                                (scenes.MatchedRegions!=null)==panel,
+                                raw+" with "+(i-1)+" trade panel feature(s) respects mount and dual-feature priority");
+                        }
                     }finally{image.UnlockBits(pixels);}
                 }
             }
@@ -150,6 +223,8 @@ namespace KeyWindow
                 Policy();
                 Freshness();
                 Detector();
+                MountPriority();
+                PanelPriority();
                 Input();
                 return 0;
             }catch(Exception e){Console.Error.WriteLine("FAIL "+e);return 1;}

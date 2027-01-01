@@ -8,6 +8,7 @@ namespace KeyWindow
     {
         internal bool Enabled=true, PauseTown=true, PauseMounted=true, PauseMissing=true;
         internal bool PauseInventory=true, PauseMenu=true, AutoResume=true, StopOnDeath=true, VerifyReturn=true;
+        internal bool ShowOsd;
         internal int IntervalMs=300, Confirmations=3;
 
         internal bool Pauses(HudReading reading)
@@ -22,6 +23,11 @@ namespace KeyWindow
                 case HudReading.Field: return false;
                 default: return true;
             }
+        }
+
+        internal static string OsdStatus(HudReading reading)
+        {
+            return reading==HudReading.NoHud ? "게임 화면 확인 대기" : Describe(reading);
         }
 
         internal static string Describe(HudReading reading)
@@ -45,23 +51,26 @@ namespace KeyWindow
         {
             var flags=new[]{Enabled,PauseTown,PauseMounted,PauseMissing,PauseInventory,PauseMenu,
                 AutoResume,StopOnDeath,VerifyReturn};
-            return string.Format(CultureInfo.InvariantCulture,"1,{0},{1},{2}",IntervalMs,Confirmations,
-                new string(Array.ConvertAll(flags,x=>x ? '1' : '0')));
+            // Keep version 1 byte-for-byte until the optional tenth flag is needed.
+            string bits=new string(Array.ConvertAll(flags,x=>x ? '1' : '0'));
+            return string.Format(CultureInfo.InvariantCulture,"{0},{1},{2},{3}",ShowOsd ? 2 : 1,
+                IntervalMs,Confirmations,ShowOsd ? bits+"1" : bits);
         }
 
         internal static HudSettings Parse(string text)
         {
             string[] parts=text.Split(',');
             int ms,n;
-            if(parts.Length!=4 || parts[0]!="1" ||
+            bool v2=parts[0]=="2";
+            if(parts.Length!=4 || (!v2 && parts[0]!="1") ||
                !int.TryParse(parts[1],NumberStyles.None,CultureInfo.InvariantCulture,out ms) ||
                !int.TryParse(parts[2],NumberStyles.None,CultureInfo.InvariantCulture,out n) ||
-               ms<100 || ms>1000 || n<1 || n>5 || parts[3].Length!=9 ||
+               ms<100 || ms>1000 || n<1 || n>5 || parts[3].Length!=(v2 ? 10 : 9) ||
                parts[3].Trim('0','1').Length!=0)throw new InvalidDataException("화면 인식 설정을 확인하세요.");
             string f=parts[3];
             return new HudSettings{IntervalMs=ms,Confirmations=n,Enabled=f[0]=='1',PauseTown=f[1]=='1',
                 PauseMounted=f[2]=='1',PauseMissing=f[3]=='1',PauseInventory=f[4]=='1',PauseMenu=f[5]=='1',
-                AutoResume=f[6]=='1',StopOnDeath=f[7]=='1',VerifyReturn=f[8]=='1'};
+                AutoResume=f[6]=='1',StopOnDeath=f[7]=='1',VerifyReturn=f[8]=='1',ShowOsd=v2 && f[9]=='1'};
         }
     }
 }

@@ -5,7 +5,8 @@ using System.Runtime.InteropServices;
 
 namespace KeyWindow
 {
-    // Refine only missing HUD states. Every scene needs two distinct UI elements.
+    // Inventory panels can coexist with the clock and skill bar. Every scene
+    // needs two distinct UI elements, even when the underlying HUD is visible.
     // One instance belongs to a single capture worker, like HudDetector.
     internal sealed class HudScene
     {
@@ -38,10 +39,10 @@ namespace KeyWindow
 
             // Compare the normalized luminance pattern, allowing +/-2 reference
             // units. Each weight represents a 2x2 block of the original feature.
-            internal bool Matches(double[] grid, int pitch)
+            internal bool Matches(double[] grid, int pitch, int positions)
             {
-                for (int dy = 0; dy <= 4; dy++)
-                    for (int dx = 0; dx <= 4; dx++)
+                for (int dy = 0; dy < positions; dy++)
+                    for (int dx = 0; dx < positions; dx++)
                     {
                         int n = 0;
                         double sum = 0, squares = 0, dot = 0;
@@ -95,7 +96,9 @@ namespace KeyWindow
         internal HudReading Refine(HudReading reading, IntPtr pixels, int stride, int width, int height)
         {
             MatchedRegions = null;
-            if (reading != HudReading.NoHud && reading != HudReading.BarMissing) return reading;
+            bool missing = reading == HudReading.NoHud || reading == HudReading.BarMissing;
+            if (!missing && reading != HudReading.Town && reading != HudReading.Field &&
+                reading != HudReading.Uncertain && reading != HudReading.Empty) return reading;
             if (pixels == IntPtr.Zero || width <= 0 || height <= 0 ||
                 Math.Abs((long)stride) < 4L * width || Math.Abs((long)stride) * height > int.MaxValue)
                 return reading;
@@ -107,8 +110,9 @@ namespace KeyWindow
                 Center = width * .5 - 640 * (active / 720),
                 Right = width - Math.Max(0, (width - 3 * active) / 2) - 1280 * (active / 720)
             };
-            if (Pair(f, skull, deathText, f.Center)) return HudReading.Death;
+            if (missing && Pair(f, skull, deathText, f.Center)) return HudReading.Death;
             if (Pair(f, close, keys, f.Right)) return HudReading.Inventory;
+            if (!missing) return reading;
             if (Pair(f, navigation, social, f.Center) || Pair(f, audio, controls, f.Center)) return HudReading.Menu;
             return reading;
         }
@@ -163,7 +167,19 @@ namespace KeyWindow
                     grid[y * columns + x] = first * (1 - fy) + next * fy;
                 }
             }
-            return feature.Matches(grid, columns);
+            if (feature.Matches(grid, columns, 5)) return true;
+            if (f.Scale <= 1 || (feature != close && feature != keys)) return false;
+
+            // At larger scales a single sample can miss a narrow diagonal of the
+            // inventory X. Average adjacent samples in place to recover the 2x2
+            // template footprint at half-unit offsets (-1.5 through +1.5).
+            for (int y = 0; y < rows - 1; y++)
+                for (int x = 0; x < columns - 1; x++)
+                {
+                    int p = y * columns + x;
+                    grid[p] = (grid[p] + grid[p + 1] + grid[p + columns] + grid[p + columns + 1]) * .25;
+                }
+            return feature.Matches(grid, columns, 4);
         }
     }
 }

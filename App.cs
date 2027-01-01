@@ -704,6 +704,7 @@ namespace KeyWindow
         {
             if(disposing){
                 Microsoft.Win32.SystemEvents.SessionSwitch-=SessionChanged;
+                CloseOsd();
                 CancelUpdateCheck();
                 CancelReturnCheck();
                 CloseUpdateResult();
@@ -727,6 +728,9 @@ namespace KeyWindow
             if(IsDisposed || !IsHandleCreated)return;
             if(InvokeRequired){BeginInvoke(new Action(delegate{SessionChanged(sender,e);}));return;}
             activity.Write("세션 변경",e.Reason.ToString());
+            if(e.Reason==Microsoft.Win32.SessionSwitchReason.SessionLock)osdLocked=true;
+            if(e.Reason==Microsoft.Win32.SessionSwitchReason.SessionUnlock)osdLocked=false;
+            CloseOsd();
             CancelReturnCheck();
             bool interrupted=Active && target!=null && !target.Demo;
             Stop("Windows 세션 변경으로 중지했습니다.");
@@ -1054,6 +1058,7 @@ namespace KeyWindow
         void ClosingForm(object sender,FormClosingEventArgs e)
         {
             timer.Stop();busy=true;
+            CloseOsd();
             Stop("중지했습니다.","헬퍼 종료 요청");
             if(e.CloseReason==CloseReason.UserClosing && !DiscardOrSave()){
                 activity.Write("종료 취소","설정 편집으로 복귀");
@@ -1068,6 +1073,7 @@ namespace KeyWindow
         }
         void ResetBinding(string reason)
         {
+            CloseOsd();
             CancelReturnCheck();
             RestoreGame("창 지정 해제");
             parkingError=null;
@@ -1266,7 +1272,10 @@ namespace KeyWindow
                 else RecordInputError(detail);
             },focus){ReadAim=()=>aim,Area=new AimSession.GameArea(parking.SavedSize){Log=activity.Write},
                 LogRecoveryWait=detail=>activity.Write("입력 복구",detail+" · "+TargetInfo())};
-            if(bound.IsGame && !bound.Demo && hudSettings.Enabled)created.OpenHud=()=>OpenHud(bound.Window,bound.Pid);
+            if(bound.IsGame && !bound.Demo && hudSettings.Enabled)created.OpenHud=delegate{
+                ReleaseIdleHud();
+                return OpenHud(bound.Window,bound.Pid);
+            };
             return created;
         }
         string RunInfo()
@@ -1565,7 +1574,7 @@ namespace KeyWindow
         {
             long now=clock.ElapsedMilliseconds;
             if(trayMenu!=null && trayMenu.Visible && now>=nextMenuRefresh)RefreshTrayMenu(now);
-            if(Returning){TickReturn(now);return;}
+            if(Returning){TickReturn(now);TickOsd(now);return;}
             if(CheckingReturn)TickReturnCheck(now);
             if(target==null || parking.RecoveryPending)CheckGameConnection(now);
             if(busy || target==null){
@@ -1574,6 +1583,7 @@ namespace KeyWindow
                 SampleControls(target.Foreground,Held,now);
                 if(taskbarRefreshAt!=0 && now>=taskbarRefreshAt)UpdateTaskbar(true);
             }
+            TickOsd(now);
             if(updateQuery!=null || pendingUpdate!=null)PollUpdate(ContainsFocus,ShowUpdate);
         }
         internal void SampleControls(bool foreground,Func<Keys,bool> held,long now)

@@ -34,7 +34,7 @@ Push-Location -LiteralPath $PSScriptRoot
 try {
     $sources = @('App.cs','Appearance.cs','Editor.cs','Engine.cs','Profile.cs','AimSession.cs','WindowSession.cs','ActivityLog.cs','Tray.cs','StopSchedule.cs','ParkingRecovery.cs','Diagnostics.cs','ScheduledReturn.cs','ReturnKeyDialog.cs','UpdateCheck.cs')
     $sources += 'HudPolicy.cs','HudCapture.cs','HudDetector.cs','HudMonitor.cs'
-    $sources += 'HudSettings.cs','HudSettingsDialog.cs','HudPreview.cs','HudScene.cs'
+    $sources += 'HudSettings.cs','HudSettingsDialog.cs','HudPreview.cs','HudScene.cs','HudOverlay.cs','HudOsd.cs'
     $options = @('/nologo','/codepage:65001','/warnaserror+','/optimize+','/reference:System.Net.Http.dll')
     $resources = @('/win32icon:assets\KeyWindow.ico','/resource:assets\KeyWindow.ico,KeyWindow.ico','/resource:resources\HudTemplates.bin,HudTemplates.bin')
     $resources += '/resource:resources\HudScenes.bin,HudScenes.bin'
@@ -66,7 +66,7 @@ try {
         throw 'The compiled version does not match Version.cs.'
     }
     if ($Test) {
-        foreach ($name in 'HudTests','HudSettingsTests','ReturnConfirmationTests','WindowTests','FormTests','CrossProcess','SequenceTests','SessionTests','StartupTests','ReceiverTests','AimScheduleTests','ActivityTests','ParkingTests','StopScheduleTests','TrayTests','RecoveryTests','DiagnosticsTests','ReturnKeyDialogTests','ScheduledReturnTests','UpdateTests') {
+        foreach ($name in 'HudTests','HudSettingsTests','HudOsdTests','ReturnConfirmationTests','WindowTests','FormTests','CrossProcess','SequenceTests','SessionTests','StartupTests','ReceiverTests','AimScheduleTests','ActivityTests','ParkingTests','StopScheduleTests','TrayTests','RecoveryTests','DiagnosticsTests','ReturnKeyDialogTests','ScheduledReturnTests','UpdateTests') {
             & $compiler @options @resources /target:exe "/out:tests\$name.exe" "/main:KeyWindow.$name" @sources $stagedVersion tests\TestProfiles.cs tests\TestHud.cs "tests\$name.cs"
             if ($LASTEXITCODE -ne 0) { throw "Test build failed for $name" }
             & ".\tests\$name.exe"

@@ -207,16 +207,36 @@ namespace KeyWindow
                 pitch, ornament.Height + 4) && ornament.Match(gray, pitch, 2, 2, 2, .90);
         }
 
+        // The left and center mount badges sit at different heights relative to
+        // their bars. These are 720-unit coordinates, scaled by Sample and the preview.
+        internal static int MountTop(bool center) { return center ? 637 : 639; }
+
         bool Mounted(Frame f, Layout layout)
         {
-            if (!Sample(f, layout, layout.SlotX - 15, layout.SlotY - 32, 20, 20)) return false;
-            for (int i = 0; i < 400; i++)
+            int x = layout.SlotX - 15, y = MountTop(layout.Center);
+            if (MountAt(f, layout, x, y)) return true;
+            // Mounted bars can still pass the stripe and contain colored slots.
+            // Check the badge before interpreting either as a playable skill.
+            if (f.Scale <= 1) return false;
+            for (int dy = -1; dy <= 1; dy++)
+                for (int dx = -1; dx <= 1; dx++)
+                    if ((dx != 0 || dy != 0) && MountAt(f, layout, x + dx * .5, y + dy * .5)) return true;
+            return false;
+        }
+
+        bool MountAt(Frame f, Layout layout, double x, double y)
+        {
+            // Keep the previous left reference one row above in the same read.
+            int extra = layout.Center ? 0 : 1;
+            if (!Sample(f, layout, x, y - extra, 20, 20 + extra)) return false;
+            for (int i = 0; i < 20 * (20 + extra); i++)
             {
                 gray[3 * i] = packed[i] & 255;
                 gray[3 * i + 1] = (packed[i] >> 8) & 255;
                 gray[3 * i + 2] = (packed[i] >> 16) & 255;
             }
-            return horse.Score(gray, 60) >= .80;
+            return horse.Score(gray, 60, 60 * extra) >= .80 ||
+                (extra != 0 && horse.Score(gray, 60) >= .80);
         }
 
         HudReading Skills(Frame f, Layout layout)
@@ -274,7 +294,7 @@ namespace KeyWindow
         // OpenCV linear remapping uses 32 fractional steps per native pixel.
         static int Fixed(double position) { return (int)Math.Round((float)position * 32); }
 
-        bool Sample(Frame f, Layout layout, int x, int y, int width, int height)
+        bool Sample(Frame f, Layout layout, double x, double y, int width, int height)
         {
             double u = (layout.Center ? f.Center : f.Left) + (x + .5) * f.Scale - .5;
             double v = f.Top + (y + .5) * f.Scale - .5;

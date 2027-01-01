@@ -36,7 +36,8 @@ namespace KeyWindow
         static void Options()
         {
             var original=new HudSettings();
-            Check(original.Serialize()=="1,300,3,111111111","Screen recognition and return checks default on");
+            Check(original.Serialize()=="1,300,3,111111111" && !original.ShowOsd,
+                "Screen recognition and return checks default on, OSD defaults off");
             using(var dialog=new HudSettingsDialog(original,()=>null)){
                 var test=dialog.Controls.OfType<ActionControl>().Single(b=>b.Text=="인식 테스트");
                 var enable=Get<OptionCheck>(dialog,"enabled");
@@ -65,9 +66,39 @@ namespace KeyWindow
                     original.PauseInventory && original.VerifyReturn && original.AutoResume,"Save applies an independent settings snapshot");
             }
             using(var dialog=new HudSettingsDialog(original,()=>null)){
+                Get<OptionCheck>(dialog,"showOsd").Checked=true;
                 Get<OptionCheck>(dialog,"enabled").Checked=false;
                 Click(dialog.CancelButton);
-                Check(dialog.DialogResult==DialogResult.Cancel && dialog.Settings.Enabled,"Cancel discards pending edits");
+                Check(dialog.DialogResult==DialogResult.Cancel && dialog.Settings.Enabled && !dialog.Settings.ShowOsd,
+                    "Cancel discards pending recognition and OSD edits");
+            }
+            HudSettings withOsd;
+            using(var dialog=new HudSettingsDialog(original,()=>null)){
+                var osd=Get<OptionCheck>(dialog,"showOsd");
+                var enable=Get<OptionCheck>(dialog,"enabled");
+                Check(osd.Enabled && !osd.Checked && osd.Text=="OSD 표시","OSD is an explicit opt-in");
+                osd.Checked=true;
+                enable.Checked=false;
+                Check(!osd.Enabled && osd.Checked,"The master switch disables OSD without erasing the selection");
+                Click(dialog.AcceptButton);
+                withOsd=dialog.Settings;
+                Check(!withOsd.Enabled && withOsd.ShowOsd && !original.ShowOsd,
+                    "Save preserves a dormant OSD preference independently of the original settings");
+            }
+            using(var dialog=new HudSettingsDialog(withOsd,()=>null)){
+                var osd=Get<OptionCheck>(dialog,"showOsd");
+                Check(!osd.Enabled && osd.Checked,"Reopening restores the dormant OSD preference");
+                Get<OptionCheck>(dialog,"enabled").Checked=true;
+                Check(osd.Enabled && osd.Checked,"Turning recognition back on restores OSD");
+                Click(dialog.AcceptButton);
+                withOsd=dialog.Settings;
+                Check(withOsd.Enabled && withOsd.ShowOsd,"Save enables OSD for an active game");
+            }
+            using(var dialog=new HudSettingsDialog(withOsd,()=>null)){
+                Get<OptionCheck>(dialog,"showOsd").Checked=false;
+                Click(dialog.AcceptButton);
+                Check(dialog.Settings.Serialize()==original.Serialize() && withOsd.ShowOsd,
+                    "Clearing OSD returns to the original nine-flag format");
             }
             using(var f=new MainForm()){
                 Get<Timer>(f,"timer").Stop();
@@ -84,19 +115,36 @@ namespace KeyWindow
             try{
                 var session=new WindowSession();
                 session.Save(path);
-                Check(File.ReadAllLines(path).Length==4 && WindowSession.Read(path).Hud.Enabled,
+                var defaults=WindowSession.Read(path).Hud;
+                Check(File.ReadAllLines(path).Length==4 && defaults.Enabled && !defaults.ShowOsd,
                     "A legacy state file uses default recognition and requires no migration");
+                session.Hud.ShowOsd=true;
+                session.Save(path);
+                Check(File.ReadAllLines(path).Last()=="Hud=2,300,3,1111111111" && WindowSession.Read(path).Hud.ShowOsd,
+                    "OSD alone persists in the optional version 2 state line");
+                session.Hud.ShowOsd=false;
+                session.Save(path);
+                Check(File.ReadAllLines(path).Length==4 && !WindowSession.Read(path).Hud.ShowOsd,
+                    "Clearing OSD alone restores the minimal legacy state");
                 session.Hud=HudSettings.Parse("1,1000,5,010101010");
                 session.Save(path);
                 var saved=WindowSession.Read(path).Hud;
                 Check(saved.Serialize()=="1,1000,5,010101010" && !saved.Enabled && saved.PauseTown &&
                     !saved.PauseMounted && saved.PauseMissing && !saved.PauseInventory && saved.PauseMenu &&
-                    !saved.AutoResume && saved.StopOnDeath && !saved.VerifyReturn,"Nondefault options round-trip through helper state");
+                    !saved.AutoResume && saved.StopOnDeath && !saved.VerifyReturn && !saved.ShowOsd,
+                    "Version 1 settings retain every option and leave OSD off");
+                session.Hud.ShowOsd=true;
+                session.Save(path);
+                saved=WindowSession.Read(path).Hud;
+                Check(saved.Serialize()=="2,1000,5,0101010101" && saved.ShowOsd && !saved.Enabled &&
+                    HudSettings.Parse("2,1000,5,0101010100").Serialize()=="1,1000,5,010101010",
+                    "OSD round-trips with custom options and a disabled master switch");
                 File.AppendAllText(path,"Hud="+saved.Serialize()+Environment.NewLine);
                 try{WindowSession.Read(path);throw new Exception("Duplicate Hud accepted");}
                 catch(InvalidDataException){}
                 foreach(string invalid in new[]{"","1,99,1,111111111","1,1001,1,111111111","1,100,0,111111111",
-                    "1,100,6,111111111","1,100,1,111111112","2,100,1,111111111","1,100,1,11111111"}){
+                    "1,100,6,111111111","1,100,1,111111112","2,100,1,111111111","1,100,1,11111111",
+                    "1,100,1,1111111111","2,100,1,1111111112","2,100,1,11111111111","3,100,1,1111111111"}){
                     try{HudSettings.Parse(invalid);throw new Exception("Invalid Hud accepted "+invalid);}
                     catch(InvalidDataException){}
                 }

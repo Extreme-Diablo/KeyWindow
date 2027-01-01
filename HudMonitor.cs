@@ -94,6 +94,7 @@ namespace KeyWindow
     internal interface IHudMonitor : IDisposable
     {
         string BlockReason(out bool? center);
+        string CurrentStatus { get; }
         HudAction Action { get; }
         bool TryLatest(out HudReading reading,out long stamp);
     }
@@ -122,6 +123,17 @@ namespace KeyWindow
         static long Now { get { return (long)(Stopwatch.GetTimestamp()*(1000.0/Stopwatch.Frequency)); } }
 
         public HudAction Action { get; private set; }
+
+        public string CurrentStatus
+        {
+            get {
+                lock(feed){
+                    long now=Now,stamp;
+                    HudReading reading;
+                    return feed.TryLatest(now,out reading,out stamp) ? HudSettings.OsdStatus(reading) : feed.BlockReason(now);
+                }
+            }
+        }
 
         public bool TryLatest(out HudReading reading,out long stamp)
         {

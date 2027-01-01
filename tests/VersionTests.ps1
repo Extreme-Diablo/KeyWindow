@@ -28,7 +28,7 @@ function Build-AndReadKeyWindowVersion {
 
 try {
     $env:TEMP = $env:TMP = $scratch
-    foreach ($file in 'App.cs','Appearance.cs','Editor.cs','Engine.cs','Profile.cs','AimSession.cs','WindowSession.cs','ActivityLog.cs','Tray.cs','StopSchedule.cs','ParkingRecovery.cs','Diagnostics.cs','ScheduledReturn.cs','ReturnKeyDialog.cs','UpdateCheck.cs','HudPolicy.cs','HudCapture.cs','HudDetector.cs','HudMonitor.cs','HudSettings.cs','HudSettingsDialog.cs','HudPreview.cs','HudScene.cs','Version.cs','build.ps1') {
+    foreach ($file in 'App.cs','Appearance.cs','Editor.cs','Engine.cs','Profile.cs','AimSession.cs','WindowSession.cs','ActivityLog.cs','Tray.cs','StopSchedule.cs','ParkingRecovery.cs','Diagnostics.cs','ScheduledReturn.cs','ReturnKeyDialog.cs','UpdateCheck.cs','HudPolicy.cs','HudCapture.cs','HudDetector.cs','HudMonitor.cs','HudSettings.cs','HudSettingsDialog.cs','HudPreview.cs','HudScene.cs','HudOverlay.cs','HudOsd.cs','Version.cs','build.ps1') {
         Copy-Item -LiteralPath (Join-Path $root $file) -Destination $scratch
     }
     $assets = New-Item -ItemType Directory -Path $scratch -Name 'assets'

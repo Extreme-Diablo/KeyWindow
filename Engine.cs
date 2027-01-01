@@ -322,6 +322,7 @@ namespace KeyWindow
         internal Func<IHudMonitor> OpenHud { get; set; }
         internal string HudBlock { get; private set; }
         internal bool? CenterHud { get; private set; }
+        internal string CurrentHudStatus { get { return hud==null ? null : hud.CurrentStatus; } }
         internal HudAction HudRequest { get; private set; }
         internal HudReading? LatestHud {
             get {

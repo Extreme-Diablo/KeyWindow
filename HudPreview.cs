@@ -24,6 +24,7 @@ namespace KeyWindow
         int interval;
         long retryAfter, last;
         string message;
+        internal string CurrentStatus { get; private set; }
 
         internal HudPreview(Surface owner, Func<Target> select, Action<string> report)
         {
@@ -222,6 +223,7 @@ namespace KeyWindow
                 if (Now - sample.Stamp < session.MaxAge)
                 {
                     last = sample.Stamp;
+                    CurrentStatus = HudSettings.OsdStatus(sample.Reading);
                     regions.UpdateFrame(sample, interval);
                     Notify(regions.Result.Text);
                 }
@@ -244,6 +246,7 @@ namespace KeyWindow
         void Clear(string reason)
         {
             StopSession();
+            CurrentStatus = reason;
             regions.Clear(reason);
             Notify(reason);
         }
@@ -259,6 +262,7 @@ namespace KeyWindow
             timer.Stop();
             StopSession();
             message = null;
+            CurrentStatus = null;
         }
 
         void CloseRegions()
@@ -303,7 +307,7 @@ namespace KeyWindow
                 Marks[0] = new Rectangle(1213, 7, 31, 12);
                 Marks[1] = new Rectangle(center ? 436 : 88, center ? 597 : 496, 22, 22);
                 Marks[2] = center ? new Rectangle(415, 647, 42, 26) : new Rectangle(68, 652, 50, 28);
-                Marks[3] = new Rectangle(x - 15, y - 32, 20, 20);
+                Marks[3] = new Rectangle(x - 15, HudDetector.MountTop(center), 20, 20);
                 Marks[4] = new Rectangle(x - 13, y - 30, 239, 10);
                 for (int i = 0; i < 6; i++) Marks[i + 5] = new Rectangle(x + 42 * i - 14, y - 14, 28, 28);
                 for (int i = 0; i < Marks.Length; i++)
