@@ -80,20 +80,22 @@ namespace KeyWindow
         }
 
         readonly Layout left, middle;
-        readonly Template clock, horse, empty;
+        readonly Template clock, horse, empty, mountFifth, mountSixth;
         readonly Template[] cooldown = new Template[12];
 
         internal HudDetector()
         {
             using (var reader = new BinaryReader(typeof(HudDetector).Assembly.GetManifestResourceStream("HudTemplates.bin")))
             {
-                if (reader.ReadUInt32() != 0x3148574b) throw new InvalidDataException();
+                if (reader.ReadUInt32() != 0x3248574b) throw new InvalidDataException();
                 clock = new Template(reader, 7, 8);
                 left = new Layout(reader, false);
                 middle = new Layout(reader, true);
                 horse = new Template(reader, 20 * 3, 20);
                 empty = new Template(reader, 28, 28);
                 for (int i = 0; i < cooldown.Length; i++) cooldown[i] = new Template(reader, 16, 14);
+                mountFifth = new Template(reader, 20, 20);
+                mountSixth = new Template(reader, 20, 20);
                 if (reader.BaseStream.Position != reader.BaseStream.Length) throw new InvalidDataException();
             }
         }
@@ -239,6 +241,18 @@ namespace KeyWindow
                 (extra != 0 && horse.Score(gray, 60) >= .80);
         }
 
+        bool SampleSlot(Frame f, Layout layout, int slot)
+        {
+            return Sample(f, layout, layout.SlotX + 42 * slot - 14, layout.SlotY - 14, 28, 28);
+        }
+
+        bool MountControl(Frame f, Layout layout, int slot, Template icon)
+        {
+            if (!SampleSlot(f, layout, slot)) return false;
+            Blur(gray, mean, 28, 28, 1);
+            return icon.Score(mean, 28, 4 * 28 + 4) >= .90;
+        }
+
         HudReading Skills(Frame f, Layout layout)
         {
             const int area = 28 * 28;
@@ -246,8 +260,7 @@ namespace KeyWindow
             bool cooling = false;
             for (int slot = 0; slot < 6; slot++)
             {
-                if (!Sample(f, layout, layout.SlotX + 42 * slot - 14, layout.SlotY - 14, 28, 28))
-                    return HudReading.NoHud;
+                if (!SampleSlot(f, layout, slot)) return HudReading.NoHud;
                 if (empty.Score(gray, 28) >= .90) continue;
                 equipped++;
                 int colored = 0;
@@ -257,7 +270,15 @@ namespace KeyWindow
                     if (Math.Max(b, Math.Max(g, r)) - Math.Min(b, Math.Min(g, r)) >= 35) colored++;
                     gray[i] = .114 * b + .587 * g + .299 * r;
                 }
-                if (colored * 5 >= area) return HudReading.Field;
+                if (colored * 5 >= area)
+                {
+                    // During mounting the badge may lag the bar. Only override color
+                    // for three empty slots, a colored fourth and both mount controls.
+                    if (slot == 3 && equipped == 1 && MountControl(f, layout, 4, mountFifth) &&
+                        MountControl(f, layout, 5, mountSixth))
+                        return HudReading.Mounted;
+                    return HudReading.Field;
+                }
                 totalColor += colored;
                 for (int i = 0; !cooling && i < cooldown.Length; i++)
                     cooling = cooldown[i].Match(gray, 28, 6, 9, 1, .50);

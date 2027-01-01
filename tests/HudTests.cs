@@ -93,6 +93,15 @@ namespace KeyWindow
             }finally{strip.UnlockBits(pixels);}
         }
 
+        static void DrawSlot(Bitmap strip,BinaryReader data,int slot,int inset=0)
+        {
+            for(int y=36+inset;y<64-inset;y++)
+                for(int x=240+slot*42+inset;x<268+slot*42-inset;x++){
+                    int v=Level(data);
+                    strip.SetPixel(x,y,Color.FromArgb(v,v,v));
+                }
+        }
+
         static void MountPriority()
         {
             using(var strip=new Bitmap(1280,100))
@@ -110,6 +119,28 @@ namespace KeyWindow
                     }
                 Check(ReadStrip(strip)==HudReading.Field,"Left HUD accepts color in just the fourth skill");
                 data.BaseStream.Position+=2*(22*22+42*26+239*10);
+                long badge=data.BaseStream.Position;
+                for(int slot=0;slot<3;slot++){
+                    data.BaseStream.Position=badge+2*20*20*3;
+                    DrawSlot(strip,data,slot);
+                }
+                data.BaseStream.Position=data.BaseStream.Length-2*2*20*20;
+                DrawSlot(strip,data,4,4);
+                Check(ReadStrip(strip)==HudReading.Field,"One matching mount control never delays a colored skill");
+                DrawSlot(strip,data,5,4);
+                var transition=ReadStrip(strip);
+                Check(transition==HudReading.Mounted,"Both controls identify a mounting bar before the badge appears");
+                var feed=new HudFeed(new HudSettings());
+                for(int i=1;i<=3;i++)feed.Publish(HudReading.Town,i*300,false);
+                feed.Publish(transition,1200,false);
+                Check(feed.BlockReason(1200)!=null,"A mounting transition cannot release the town pause");
+                feed.Publish(HudReading.Mounted,1500,false);
+                feed.Publish(HudReading.Mounted,1800,false);
+                Check(feed.BlockReason(1800)!=null,"The regular badge takes over without a skill between states");
+                using(var g=Graphics.FromImage(strip))g.FillRectangle(Brushes.Gray,240,36,28,28);
+                feed.Publish(ReadStrip(strip),2100,false);
+                Check(feed.BlockReason(2100)==null,"A regular bar with an equipped first slot still passes immediately");
+                data.BaseStream.Position=badge;
                 for(int y=639;y<659;y++)
                     for(int x=239;x<259;x++){
                         int b=Level(data),g=Level(data),r=Level(data);

@@ -18,6 +18,7 @@ namespace KeyWindow
         readonly IntPtr window;
         readonly uint processId, threadId;
         IntPtr device, context, winrtDevice, item, pool, session, staging;
+        IntPtr borderRequest, borderInfo;
         Size frameSize;
         Box client;
         bool initialized, mapped;
@@ -37,9 +38,11 @@ namespace KeyWindow
                 CheckWindow();
                 CreateItem();
                 client = ClientBox();
+                RequestBorderAccess();
                 CreateDevice();
                 CreateSession(intervalMs);
                 ValidateGeometry();
+                ApplyBorderAccess();
                 lastTimestamp = (long)(Stopwatch.GetTimestamp() * (1000.0 / Stopwatch.Frequency)) - 1;
                 Check(Method<Command>(session, 6)(session)); // StartCapture
             }
@@ -102,7 +105,7 @@ namespace KeyWindow
             IntPtr cursor = Query(session, new Guid("2c39ae40-7d2e-5044-804e-8b6799d4cf9e"), true);
             if (cursor != IntPtr.Zero)
             {
-                try { Check(Method<SetCursorEnabled>(cursor, 7)(cursor, 0)); }
+                try { Check(Method<SetBoolean>(cursor, 7)(cursor, 0)); }
                 finally { Release(ref cursor); }
             }
             // IGraphicsCaptureSession5. Older versions may only support throttling
@@ -113,6 +116,49 @@ namespace KeyWindow
                 try { Method<SetMinUpdateInterval>(throttle, 7)(throttle, intervalMs * TimeSpan.TicksPerMillisecond); }
                 finally { Release(ref throttle); }
             }
+        }
+
+        // Ask Windows for GraphicsCaptureAccessKind.Borderless while the device
+        // is being created. A missing API or denied request must not block WGC.
+        void RequestBorderAccess()
+        {
+            IntPtr factory = IntPtr.Zero;
+            try
+            {
+                factory = Factory("GraphicsCaptureAccess", "743ed370-06ec-5040-a58a-901f0f757095");
+                Check(Method<RequestAccess>(factory, 6)(factory, 0, out borderRequest));
+                borderInfo = Query(borderRequest, new Guid("00000036-0000-0000-c000-000000000046")); // IAsyncInfo
+            }
+            catch (Exception) { ReleaseBorderRequest(); }
+            finally { Release(ref factory); }
+        }
+
+        void ApplyBorderAccess()
+        {
+            if (borderInfo == IntPtr.Zero) return;
+            IntPtr options = IntPtr.Zero;
+            try
+            {
+                int status, access;
+                Check(Method<GetInt>(borderInfo, 7)(borderInfo, out status));
+                if (status == 0) return; // Started: retry on the next frame, never wait for a dialog.
+                if (status == 1 && Method<GetInt>(borderRequest, 8)(borderRequest, out access) >= 0 &&
+                    access == 4) // Completed and AppCapabilityAccessStatus.Allowed
+                {
+                    options = Query(session, new Guid("f2cdd966-22ae-5ea1-9596-3a289344c3be"), true);
+                    if (options != IntPtr.Zero)
+                        Method<SetBoolean>(options, 7)(options, 0); // IGraphicsCaptureSession3.IsBorderRequired
+                }
+            }
+            catch (Exception) { /* Keep the Windows border if the optional API fails. */ }
+            finally { Release(ref options); }
+            ReleaseBorderRequest();
+        }
+
+        void ReleaseBorderRequest()
+        {
+            Release(ref borderInfo);
+            Release(ref borderRequest);
         }
 
         static InvalidOperationException InvalidWindow()
@@ -169,6 +215,7 @@ namespace KeyWindow
             stride = width = height = 0;
             timestampMs = 0;
             ValidateGeometry();
+            ApplyBorderAccess();
             IntPtr frame = IntPtr.Zero;
             try
             {
@@ -247,6 +294,7 @@ namespace KeyWindow
             if (!initialized) return;
             initialized = false;
             Unmap();
+            ReleaseBorderRequest();
             Close(ref session);
             Close(ref pool);
             Release(ref item);
@@ -327,13 +375,15 @@ namespace KeyWindow
 
         delegate int Command(IntPtr self);
         delegate int GetObject(IntPtr self, out IntPtr value);
+        delegate int GetInt(IntPtr self, out int value);
         delegate int GetTime(IntPtr self, out long ticks);
         delegate int GetSize(IntPtr self, out Size value);
         delegate int GetInterface(IntPtr self, ref Guid iid, out IntPtr value);
         delegate int CreateForWindow(IntPtr self, IntPtr hwnd, ref Guid iid, out IntPtr value);
         delegate int CreateFreeThreaded(IntPtr self, IntPtr device, int format, int count, Size size, out IntPtr value);
         delegate int CreateCaptureSession(IntPtr self, IntPtr item, out IntPtr value);
-        delegate int SetCursorEnabled(IntPtr self, byte enabled);
+        delegate int RequestAccess(IntPtr self, int kind, out IntPtr operation);
+        delegate int SetBoolean(IntPtr self, byte enabled);
         delegate int SetMinUpdateInterval(IntPtr self, long ticks);
         delegate int CreateTexture(IntPtr self, ref TextureDesc desc, IntPtr initialData, out IntPtr texture);
         delegate void GetDesc(IntPtr self, out TextureDesc desc);

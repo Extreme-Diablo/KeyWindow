@@ -186,6 +186,16 @@ namespace KeyWindow
                     HudReading expected = Expected(reference, row["reason"]);
                     bool expectedAllowed = (timed ? Expected(row["keep_2000"], row["reason"]) : expected)
                         == HudReading.Field;
+                    // The original one-color study did not recognize this mounting
+                    // frame. Both mount controls precede the horse badge in B0605.
+                    if (row["sha256"] == "7fec80da63321ca5bfcbc54e10d64be30bca08c1e4e7d80c98993ff5c7982965")
+                    {
+                        if (row["id"] != "B0604" || expected != HudReading.Field || !expectedAllowed)
+                            throw new InvalidDataException("Unexpected mounting transition baseline");
+                        expected = HudReading.Mounted;
+                        expectedAllowed = false;
+                        Console.WriteLine("B0604 mounting transition: require Mounted instead of the original Field");
+                    }
                     known.Check(row, now, expected, expectedAllowed, result.Known, null);
                     if (result.Cropped) cropped++;
                     else auto.Check(row, now, expected, expectedAllowed, result.Automatic, result.Center);

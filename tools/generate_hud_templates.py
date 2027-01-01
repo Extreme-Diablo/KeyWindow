@@ -58,7 +58,7 @@ def build(archive):
         return cv.GaussianBlur(a, (0, 0), sigma)
 
     # Versioned order and dimensions are paired with the HudDetector constructor.
-    out = bytearray(b"KWH1")
+    out = bytearray(b"KWH2")
     left, center = gray(source("hud_L")), gray(source("hud_C"))
     g = center[:48, 1152:1280].astype(np.float64)
     mean = blur(g, .75)
@@ -78,6 +78,10 @@ def build(archive):
         # Centered strip, first skill, 16 by 14 cooldown digit region.
         b, g, r = cv.split(source(f"cooldown_{index}")[104:118, 527:543].astype(np.float64))
         out += weights(.114 * b + .587 * g + .299 * r)
+    # The two rightmost mount controls can appear before the horse badge.
+    for x in (689, 731):
+        slot = gray(mount[655:683, x:x+28]).astype(np.float64)
+        out += weights(blur(slot, 1)[4:24, 4:24])
     return bytes(out)
 
 
