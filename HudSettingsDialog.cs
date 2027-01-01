@@ -1,4 +1,5 @@
 using System;
+using System.Drawing;
 using System.Globalization;
 using System.Windows.Forms;
 
@@ -11,6 +12,7 @@ namespace KeyWindow
         readonly HudPreview preview;
         readonly CaptionLabel result;
         readonly ActionControl ok;
+        bool returning;
         internal HudSettings Settings { get; private set; }
         internal string PreviewStatus { get { return preview.CurrentStatus; } }
 
@@ -72,17 +74,29 @@ namespace KeyWindow
             EventHandler changed=delegate{
                 showOsd.Enabled=conditions.Enabled=actions.Enabled=timing.Enabled=enabled.Checked;
                 int ms,count;
-                ok.Enabled=!enabled.Checked || ValidTiming(out ms,out count);
-                Message(!ok.Enabled ? "인식 주기는 100~1000 ms, 확정 횟수는 1~5회로 입력하세요." :
+                bool valid=!enabled.Checked || ValidTiming(out ms,out count);
+                ok.Enabled=valid && !returning;
+                Message(!valid ? "인식 주기는 100~1000 ms, 확정 횟수는 1~5회로 입력하세요." :
                     !enabled.Checked ? "자동 인식과 OSD, 귀환 확인이 꺼집니다. 수동 테스트는 가능합니다." :
                     !resume.Checked ? "자동으로 멈춘 뒤 트레이에서 재개를 눌러야 합니다." :
-                    "인식 주기 100~1000 ms  ·  확정 횟수 1~5회",ok.Enabled ? Muted : Amber);
+                    "인식 주기 100~1000 ms  ·  확정 횟수 1~5회",valid ? Muted : Amber);
             };
             interval.TextChanged+=changed;
             confirmations.TextChanged+=changed;
             enabled.CheckedChanged+=changed;
             resume.CheckedChanged+=changed;
             changed(this,EventArgs.Empty);
+        }
+
+        // A portal can start while the modeless preview is open. Keep its
+        // monitor and confirmation settings intact until the return ends.
+        internal void SetReturning(bool value)
+        {
+            if(returning==value)return;
+            returning=value;
+            int ms,count;
+            ok.Text=value ? "귀환 중" : "확인";
+            ok.Enabled=!value && (!enabled.Checked || ValidTiming(out ms,out count));
         }
 
         void Message(string text,Tone tone)
@@ -100,6 +114,7 @@ namespace KeyWindow
 
         void Save(object sender,EventArgs args)
         {
+            if(returning)return;
             int ms,count;
             if(!ValidTiming(out ms,out count)){
                 if(enabled.Checked)return;
@@ -116,17 +131,50 @@ namespace KeyWindow
 
     internal sealed partial class MainForm
     {
+        HudSettingsDialog hudEditor;
+
         void EditHudSettings()
         {
-            if(Active || Returning || CheckingReturn || busy || choosingTime)return;
-            EditSchedule(()=>new HudSettingsDialog(hudSettings,()=>target),dialog=>{
-                hudSettings=dialog.Settings;
-                CloseOsd();
-                activity.Write("화면 인식 설정",hudSettings.Enabled ?
-                    hudSettings.IntervalMs+" ms · 연속 "+hudSettings.Confirmations+"회 · OSD "+
-                    (hudSettings.ShowOsd ? "켜짐" : "꺼짐") : "사용 안 함");
-                UpdateView();
-            });
+            if(Returning || CheckingReturn || busy || !Enabled || Disposing || IsDisposed)return;
+            if(hudEditor!=null){
+                SetWindowPos(hudEditor.Handle,IntPtr.Zero,0,0,0,0,0x213); // Raise without activation.
+                return;
+            }
+            // Independent of the schedule editors and the helper's minimized state.
+            var dialog=new HudSettingsDialog(hudSettings,()=>target);
+            hudEditor=dialog;
+            try{
+                dialog.SetReturning(ProtectingReturn);
+                if(WindowState==FormWindowState.Minimized)dialog.PositionNearTray();
+                else{
+                    var work=Screen.FromControl(this).WorkingArea;
+                    int x=Right+8+dialog.Width<=work.Right ? Right+8 : Left-dialog.Width-8;
+                    dialog.StartPosition=FormStartPosition.Manual;
+                    dialog.Location=WindowSession.Fit(new Point(x,Top),dialog.Size,work);
+                }
+                dialog.FormClosed+=delegate{
+                    hudEditor=null;
+                    if(!Disposing && !IsDisposed && dialog.DialogResult==DialogResult.OK)
+                        ApplyHudSettings(dialog.Settings);
+                };
+                dialog.Show();
+            }catch{
+                hudEditor=null;
+                dialog.Dispose();
+                throw;
+            }
+        }
+
+        void ApplyHudSettings(HudSettings settings)
+        {
+            bool restartMonitor=!hudSettings.SameMonitorSettings(settings);
+            hudSettings=settings;
+            if(Active && restartMonitor)ConfigureHud(engine,target);
+            CloseOsd();
+            activity.Write("화면 인식 설정",hudSettings.Enabled ?
+                hudSettings.IntervalMs+" ms · 연속 "+hudSettings.Confirmations+"회 · OSD "+
+                (hudSettings.ShowOsd ? "켜짐" : "꺼짐") : "사용 안 함");
+            UpdateView();
         }
     }
 }

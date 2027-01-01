@@ -62,6 +62,7 @@ namespace KeyWindow
         }
         void DisposeTray()
         {
+            if(hudEditor!=null){hudEditor.Dispose();hudEditor=null;}
             if(scheduleEditor!=null){scheduleEditor.Dispose();scheduleEditor=null;}
             if(diagnostics!=null){diagnostics.Dispose();diagnostics=null;}
             if(trayIcon!=null){
@@ -76,6 +77,7 @@ namespace KeyWindow
         {
             base.RefreshTheme();
             if(diagnostics!=null && diagnostics.Owner==null)diagnostics.RefreshTheme();
+            if(hudEditor!=null)hudEditor.RefreshTheme();
             if(scheduleEditor!=null && !scheduleEditor.Modal)scheduleEditor.RefreshTheme();
             if(updateResult==null)return;
             try{updateResult.RefreshTheme();}
@@ -188,7 +190,7 @@ namespace KeyWindow
             updateItem.Text=updateQuery!=null ? "업데이트 확인 중…" : pendingUpdate!=null ? "업데이트 확인 결과" : "업데이트 확인";
             updateItem.Enabled=!busy && updateQuery==null;
             scheduleItem.Enabled=!Returning && !choosingTime;
-            hudItem.Enabled=!Active && !Returning && !CheckingReturn && !choosingTime;
+            hudItem.Enabled=!Returning && !CheckingReturn;
         }
         void UpdateTray()
         {

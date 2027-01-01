@@ -138,11 +138,22 @@ namespace KeyWindow
                 Check(owned.IsDisposed && panel==Get<DiagnosticsForm>(form,"diagnostics") &&
                     panel.Owner==null && panel.Visible && !panel.ContainsFocus && minimized(),
                     "Repeated diagnostics replace a hidden owned panel without restoring or activating the helper");
+                var settings=Get<ToolStripMenuItem>(form,"hudItem");
+                Check(settings.Enabled,"Screen settings are available in the tray during input");
+                settings.PerformClick();
+                var hud=Get<HudSettingsDialog>(form,"hudEditor");
+                Call(form,"RefreshTrayMenu",40L);
+                settings.PerformClick();
+                Check(hud.Visible && !hud.Modal && hud.Owner==null && !hud.ContainsFocus && minimized() &&
+                    hud==Get<HudSettingsDialog>(form,"hudEditor") && Get<TrayEditor>(form,"scheduleEditor")==null &&
+                    scheduleItem.Enabled && Get<ToolStripMenuItem>(form,"stopItem").Enabled && engine.FourHeld,
+                    "Repeated screen settings requests share one window and leave scheduling and stop available");
                 time.PerformClick();
                 var editor=Get<StopTimeDialog>(form,"scheduleEditor");
                 Call(form,"RefreshTrayMenu",60L);
-                Check(editor.Visible && !editor.Modal && editor.Owner==null && !scheduleItem.Enabled &&
-                    Get<ToolStripMenuItem>(form,"stopItem").Enabled && minimized(),"The time picker opens independently and leaves stop available");
+                Check(editor.Visible && !editor.Modal && editor.Owner==null && !scheduleItem.Enabled && hud.Visible &&
+                    Get<ToolStripMenuItem>(form,"stopItem").Enabled && minimized(),
+                    "The time picker opens alongside screen settings and leaves stop available");
                 int count=engine.Count;
                 Tick(form,100);Tick(form,700);Tick(form,780);
                 Check(engine.Count>count && engine.FourHeld,"The receiver keeps running during tray editing");
@@ -173,8 +184,16 @@ namespace KeyWindow
                 Tick(form,1010,Keys.F2);
                 Check(!engine.Running && !engine.FourHeld && !schedule.Armed && minimized(),
                     "F2 stops input without dismissing the independent tray windows");
+                Tick(form,1020);Tick(form,1040,Keys.F1);
+                engine=Get<Engine>(form,"engine");
+                Call(form,"RefreshTrayMenu",1050L);
+                Check(engine.FourHeld && hud.Visible && editor.Visible && minimized(),
+                    "F1 can start again with the detached settings and time picker open");
+                Get<ToolStripMenuItem>(form,"stopItem").PerformClick();
+                Check(!engine.Running && !engine.FourHeld && hud.Visible && editor.Visible && minimized(),
+                    "Tray stop still reaches the running input while screen settings are open");
                 form.Dispose();
-                Check(editor.IsDisposed && panel.IsDisposed,"Closing the helper disposes detached tray windows");
+                Check(hud.IsDisposed && editor.IsDisposed && panel.IsDisposed,"Closing the helper disposes detached tray windows");
             }
         }
         static void Problems()

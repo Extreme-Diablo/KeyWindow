@@ -320,7 +320,13 @@ namespace KeyWindow
         internal Func<AimSession> ReadAim { get; set; }
         IHudMonitor hud;
         internal IHudMonitor HudSource { get { return hud; } }
-        internal Func<IHudMonitor> OpenHud { get; set; }
+        // A settings change invalidates only the reader and its last decision.
+        // SampleHud opens the replacement on the next eligible input tick.
+        Func<IHudMonitor> openHud;
+        internal Func<IHudMonitor> OpenHud {
+            get { return openHud; }
+            set { CloseHud();openHud=value; }
+        }
         internal string HudBlock { get; private set; }
         internal bool? CenterHud { get; private set; }
         internal string CurrentHudStatus { get { return hud==null ? null : hud.CurrentStatus; } }

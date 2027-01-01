@@ -11,6 +11,15 @@ namespace KeyWindow
         internal bool ShowOsd;
         internal int IntervalMs=300, Confirmations=3;
 
+        // Display and scheduled-return preferences do not affect a running feed.
+        internal bool SameMonitorSettings(HudSettings other)
+        {
+            return Enabled==other.Enabled && IntervalMs==other.IntervalMs && Confirmations==other.Confirmations &&
+                PauseTown==other.PauseTown && PauseMounted==other.PauseMounted && PauseMissing==other.PauseMissing &&
+                PauseInventory==other.PauseInventory && PauseMenu==other.PauseMenu &&
+                AutoResume==other.AutoResume && StopOnDeath==other.StopOnDeath;
+        }
+
         internal bool Pauses(HudReading reading)
         {
             switch(reading){

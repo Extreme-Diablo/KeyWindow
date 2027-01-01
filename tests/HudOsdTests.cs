@@ -66,12 +66,18 @@ namespace KeyWindow
                 form.hudSettings=new HudSettings{ShowOsd=true,IntervalMs=500};
                 Status(form);
                 Check(opens==2 && original.Closed && !idle.Closed,"New settings invalidate the idle monitor");
+                var editor=new HudSettingsDialog(form.hudSettings,()=>null);
+                Set(form,"hudEditor",editor);
+                var preview=typeof(HudSettingsDialog).GetField("preview",Private).GetValue(editor);
+                typeof(HudPreview).GetProperty("CurrentStatus",Private).SetValue(preview,"미리보기",null);
+                Check(Status(form)=="미리보기  ·  인식 테스트" && idle.Closed && opens==2,
+                    "Idle OSD reuses a live preview instead of opening a second reader");
                 var running=new TestHud{Reading=HudReading.Town,Block="마을",Center=true};
                 var engine=new Engine(target,profile,null,()=>true){OpenHud=()=>running};
                 Set(form,"engine",engine);
                 engine.Start(0);
                 Check(Status(form)=="마을  ·  일시정지" && idle.Closed &&
-                    !running.Closed && opens==2 && engine.Count==0,"A running engine is the only OSD data source");
+                    !running.Closed && opens==2 && engine.Count==0,"Actual input status takes priority over the preview");
                 running.Reading=HudReading.Field;
                 running.Block=null;
                 engine.Tick(10,false);
@@ -80,7 +86,8 @@ namespace KeyWindow
                 form.SampleControls(true,k=>false,20);
                 form.SampleControls(true,k=>k==Keys.T,30);
                 int count=engine.Count;
-                Check(Status(form)=="귀환 보호 중  ·  일시정지" && !engine.FourHeld && !running.Closed,
+                Check(Status(form)=="귀환 보호 중  ·  일시정지" && !engine.FourHeld && !running.Closed &&
+                    !((Button)editor.AcceptButton).Enabled,
                     "Manual return releases held skills while the OSD and HUD stay live");
                 running.Stamp=330;
                 form.SampleControls(true,k=>false,330);
@@ -95,7 +102,8 @@ namespace KeyWindow
                     "The same town frame cannot be counted twice for manual return");
                 running.Stamp=1230;
                 form.SampleControls(true,k=>false,1230);
-                Check(Status(form)=="마을  ·  일시정지" && engine.Count==count && !running.Closed && engine.Running,
+                Check(Status(form)=="마을  ·  일시정지" && engine.Count==count && !running.Closed && engine.Running &&
+                    ((Button)editor.AcceptButton).Enabled,
                     "Three town frames end protection immediately without an intervening skill");
                 running.Reading=HudReading.Field;
                 running.Block=null;
@@ -124,6 +132,9 @@ namespace KeyWindow
                 Check(Status(form).Contains("트레이에서 재개") && opens==2,"Explicit pause retains the manual resume instruction");
                 engine.Stop();
                 Set(form,"trayPaused",false);
+                Check(Status(form)=="미리보기  ·  인식 테스트" && opens==2,"Stopping input returns OSD to the preview");
+                Set(form,"hudEditor",null);
+                editor.Dispose();
                 Status(form);
                 form.hudSettings.Enabled=false;
                 Pulse(form);

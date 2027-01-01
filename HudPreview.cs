@@ -369,7 +369,7 @@ namespace KeyWindow
                     AccessibleName = "인식 영역 확인", Checked = true, Bounds = Box(637, 10, 143, 27) };
                 overlay.CheckedChanged += delegate { map.Overlay = overlay.Checked; map.Invalidate(); };
                 Controls.Add(overlay);
-                Caption(this, "테스트 중에는 키를 보내지 않습니다. 화면은 파일로 저장하지 않습니다.",
+                Caption(this, "인식 테스트는 반복 입력과 별도로 동작합니다. 화면은 파일로 저장하지 않습니다.",
                     18, 608, 635, 38, Muted, 13);
                 CancelButton = ActionButton(this, "닫기", 685, 608, 95, 36, delegate { Close(); });
             }

@@ -109,6 +109,76 @@ namespace KeyWindow
                     "Settings are available from both the main form and the tray when unbound");
             }
         }
+        static void EditWhileRunning()
+        {
+            using(var receiver=new ReceiverForm())
+            using(var f=new MainForm()){
+                Get<Timer>(f,"timer").Stop();
+                var profile=TestProfiles.WithRules();
+                profile.MinPress=profile.MaxPress=20;
+                var seq=new KeySequence{Trigger=Keys.F5,Slot=1,Steps={
+                    new SequenceStep{Key=Keys.A,WaitMs=100},new SequenceStep{Key=Keys.B,WaitMs=100}}};
+                profile.Sequences.Add(seq);
+                f.Display(profile,null);
+                typeof(MainForm).GetField("target",Private).SetValue(f,Target.ForTest(receiver.Handle));
+                var front=Target.GetForegroundWindow();
+                f.SampleControls(true,k=>false,0);
+                f.SampleControls(true,k=>k==Keys.F1,20);
+                var engine=Get<Engine>(f,"engine");
+                var button=Get<Button>(f,"hudButton");
+                var run=Get<Button>(f,"run");
+                Check(engine.FourHeld && button.Enabled,"The main screen settings button stays enabled during input");
+                Click(button);
+                var dialog=Get<HudSettingsDialog>(f,"hudEditor");
+                Check(dialog.Visible && !dialog.Modal && f.Enabled && run.Enabled && !dialog.ContainsFocus &&
+                    Target.GetForegroundWindow()==front,"Opening screen settings leaves the main window and stop button usable");
+                Get<TimeField>(dialog,"interval").Text="500";
+                // The demo receiver always follows the disconnected preview path, without opening WGC.
+                dialog.Controls.OfType<ActionControl>().Single(b=>b.Text=="인식 테스트").PerformClick();
+                var preview=Get<Form>(Get<HudPreview>(dialog,"preview"),"regions");
+                int count=engine.Count;
+                f.SampleControls(true,k=>false,40);
+                f.SampleControls(true,k=>false,700);
+                Check(preview.Visible && !preview.ContainsFocus && Target.GetForegroundWindow()==front &&
+                    dialog.PreviewStatus=="연결된 게임 창이 없습니다." && f.hudSettings.IntervalMs==300 &&
+                    engine.Count>count && engine.FourHeld && engine.FourCount==1,
+                    "The preview neither interrupts running input nor applies pending edits");
+                f.SampleControls(true,k=>k==Keys.F2,740);
+                Check(!engine.Running && !engine.FourHeld && dialog.Visible && preview.Visible && run.Enabled,
+                    "F2 stops input without dismissing the settings or preview");
+                Click(run);
+                engine=Get<Engine>(f,"engine");
+                Check(engine.Running && engine.FourHeld && dialog.Visible && preview.Visible,
+                    "The main start button works without closing either window");
+                Click(run);
+                Check(!engine.Running && !engine.FourHeld && preview.Visible,
+                    "The main stop button leaves the preview open");
+                f.SampleControls(true,k=>false,760);
+                f.SampleControls(true,k=>k==Keys.F5,780);
+                engine=Get<Engine>(f,"engine");
+                Check(engine.SequenceOnly && engine.IsSequenceRunning(seq) && engine.PressCount(Keys.A)==1,
+                    "A standalone sequence can start while the preview is open");
+                f.SampleControls(true,k=>false,800);
+                f.SampleControls(true,k=>k==Keys.F1,820);
+                Check(engine.FourHeld && engine.IsSequenceRunning(seq) && preview.Visible && f.hudSettings.IntervalMs==300,
+                    "F1 restarts ordinary input alongside the sequence using only confirmed settings");
+                dialog.CancelButton.PerformClick();
+                Check(dialog.IsDisposed && preview.IsDisposed && Get<HudSettingsDialog>(f,"hudEditor")==null &&
+                    f.hudSettings.IntervalMs==300 && engine==Get<Engine>(f,"engine") && engine.FourHeld &&
+                    engine.IsSequenceRunning(seq),"Cancel closes both windows and keeps the original run and settings");
+                f.SampleControls(true,k=>false,840);
+                Click(button);
+                dialog=Get<HudSettingsDialog>(f,"hudEditor");
+                Get<TimeField>(dialog,"interval").Text="500";
+                dialog.AcceptButton.PerformClick();
+                f.SampleControls(true,k=>false,900);
+                Check(dialog.IsDisposed && Get<HudSettingsDialog>(f,"hudEditor")==null && f.hudSettings.IntervalMs==500 &&
+                    engine==Get<Engine>(f,"engine") && engine.FourHeld && engine.FourCount==1 &&
+                    engine.PressCount(Keys.B)==1 && Get<long?>(f,"startedAt")==780 && Target.GetForegroundWindow()==front,
+                    "Confirm changes settings without restarting holds, sequence timing or the run clock");
+                Click(run);
+            }
+        }
         static void State()
         {
             string path=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,Guid.NewGuid().ToString("N")+".state");
@@ -257,6 +327,7 @@ namespace KeyWindow
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
                 Options();
+                EditWhileRunning();
                 Preview();
                 State();
                 Samples();

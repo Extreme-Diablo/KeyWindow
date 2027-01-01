@@ -1241,7 +1241,7 @@ namespace KeyWindow
         }
         bool CanStart()
         {
-            if(busy || Returning || scheduleEditor is HudSettingsDialog || target==null)return false;
+            if(busy || Returning || target==null)return false;
             if(!valid)return RejectStart(invalid);
             string issue=!target.Valid ? "창 연결 또는 제목 변경" : target.Hidden ? "창 숨김" :
                 target.Minimized && !parking.Parked ? "실제 최소화" : target.Hung ? "응답 없음" : null;
@@ -1275,11 +1275,19 @@ namespace KeyWindow
                 else RecordInputError(detail);
             },focus){ReadAim=()=>aim,Area=new AimSession.GameArea(parking.SavedSize){Log=activity.Write},
                 LogRecoveryWait=detail=>activity.Write("입력 복구",detail+" · "+TargetInfo())};
-            if(bound.IsGame && !bound.Demo && hudSettings.Enabled)created.OpenHud=delegate{
+            ConfigureHud(created,bound);
+            return created;
+        }
+        void ConfigureHud(Engine run,Target bound)
+        {
+            if(!bound.IsGame || bound.Demo || !hudSettings.Enabled){
+                run.OpenHud=null;
+                return;
+            }
+            run.OpenHud=delegate{
                 ReleaseIdleHud();
                 return OpenHud(bound.Window,bound.Pid);
             };
-            return created;
         }
         string RunInfo()
         {
@@ -1553,9 +1561,10 @@ namespace KeyWindow
                 if(group!=autoPark.Parent && group!=style.Parent)group.Enabled=!running;
             editor.Enabled=!Returning;
             fresh.Enabled=load.Enabled=recent.Enabled=save.Enabled=saveAs.Enabled=demo.Enabled=!running && !Returning;
-            hudButton.Enabled=!running && !Returning && !CheckingReturn;
+            hudButton.Enabled=!Returning && !CheckingReturn;
+            if(hudEditor!=null)hudEditor.SetReturning(Returning || CheckingReturn || ProtectingReturn);
             tip.SetToolTip(hudButton,hudButton.Enabled ? "화면 인식 설정 · "+(hudSettings.Enabled ? "사용 중" : "꺼짐") :
-                "실행 또는 귀환 확인이 끝난 뒤 설정할 수 있습니다.");
+                "예약 귀환이 끝난 뒤 설정할 수 있습니다.");
             if(running && recentMenu.Visible)recentMenu.Close();
             showingRestore=parking.Parked || (ready && target.Minimized);
             bool direct=running && engine.ForegroundOnly;

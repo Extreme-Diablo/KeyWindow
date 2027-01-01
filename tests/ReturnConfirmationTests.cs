@@ -117,6 +117,39 @@ namespace KeyWindow
             public void Dispose(){Form.Dispose();Game.Dispose();}
         }
 
+        static void VerifyLiveSettings()
+        {
+            using(var s=new Scenario()){
+                var engine=s.Engine;
+                s.Before.Reading=HudReading.Field;
+                engine.Start(0);
+                s.Call("RunStarted",0L);
+                s.Call("ScheduleAfter",15,0L);
+                s.Call("ApplyHudSettings",new HudSettings{ShowOsd=true,VerifyReturn=false});
+                Check(engine.HudSource==s.Before && !s.Before.Closed && engine.Running,
+                    "Display and return preferences preserve the current input monitor");
+                s.Call("ApplyHudSettings",new HudSettings{Enabled=false});
+                Check(s.Before.Closed && engine.OpenHud==null && engine.HudSource==null && engine.HudBlock==null,
+                    "Disabling recognition releases the current monitor without leaving a stale block");
+                var target=s.Get<Target>("target");
+                TestHud latest=null;
+                s.Form.OpenHud=(window,pid)=>{
+                    if(target.Window!=window || target.Pid!=pid)throw new Exception("Unexpected settings target");
+                    return latest=new TestHud{Block="waiting"};
+                };
+                s.Call("ApplyHudSettings",new HudSettings{IntervalMs=400});
+                engine.Tick(1100,false);
+                Check(latest!=null && engine.HudSource==latest && engine.Count==0 && engine.HudBlock=="waiting",
+                    "Re-enabling recognition checks a fresh reading before input");
+                var previous=latest;
+                s.Call("ApplyHudSettings",new HudSettings{IntervalMs=400,PauseTown=false});
+                engine.Tick(1110,false);
+                Check(previous.Closed && latest!=previous && !latest.Closed && engine.HudSource==latest &&
+                    engine.Running && engine==s.Get<Engine>("engine") && s.Get<StopSchedule>("schedule").Armed,
+                    "Changing a pause rule replaces only the reader and preserves the run and schedule");
+            }
+        }
+
         static void VerifyTransition()
         {
             foreach(bool enabled in new[]{true,false}){
@@ -130,7 +163,10 @@ namespace KeyWindow
             using(var s=new Scenario()){
                 Check(s.Form.hudSettings.Enabled && s.Form.hudSettings.VerifyReturn &&
                     s.Form.hudSettings.Confirmations==3,"Return confirmation is enabled by default");
+                var editor=new HudSettingsDialog(s.Form.hudSettings,()=>null);
+                s.Set("hudEditor",editor);
                 s.Start(HudReading.Field);
+                Check(!((Button)editor.AcceptButton).Enabled,"An open settings editor preserves the scheduled return check");
                 Check(s.Checking && !s.Engine.Running && s.Opens==1 && s.Single &&
                     s.Get<object>("pendingReturn")==null && s.Get<ActionControl>("run").Enabled &&
                     s.Get<ActionControl>("load").Enabled,"One released key starts observation without locking controls");
@@ -142,6 +178,7 @@ namespace KeyWindow
                 Check(s.Checking && !s.After.Closed,"Repeated or older captures cannot confirm town");
                 s.Frame(900,HudReading.Town);
                 s.Frame(22000,null);
+                Check(((Button)editor.AcceptButton).Enabled,"Settings can be applied again after town confirmation");
                 Check(!s.Checking && s.After.Closed && s.Single && s.Warnings==0 &&
                     s.Get<StopSchedule>("schedule").Describe(Released+1000,DateTime.Now).Contains("00:29:59") &&
                     s.Stop.Contains("마을 화면 확인") && !s.Stop.Contains("확인 중"),
@@ -315,6 +352,7 @@ namespace KeyWindow
             try{
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
+                VerifyLiveSettings();
                 VerifyTransition();
                 VerifyIdleDeadline();
                 VerifyFailures();
