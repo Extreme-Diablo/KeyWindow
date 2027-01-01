@@ -17,15 +17,111 @@ namespace KeyWindow
             internal AimSession.GameArea Area;
             internal Keys Key;
             internal bool Direct,Down,Activated;
+            internal HudReading? Before;
             internal long Next,Expires;
         }
         ReturnRequest pendingReturn;
         bool Returning { get { return pendingReturn!=null; } }
 
+        // Observation begins only after key-up. It never owns input or another reservation.
+        sealed class ReturnCheck
+        {
+            internal Target Game;
+            internal IHudMonitor Monitor;
+            internal string Sent;
+            internal long Expires;
+            internal int Required,MaxGap;
+            long? lastFrame;
+            int missing,town,death;
+            bool sawFieldOrLoad,alreadyTown;
+
+            internal ReturnCheck(HudReading? before)
+            {
+                sawFieldOrLoad=before==HudReading.Field;
+                alreadyTown=before==HudReading.Town;
+            }
+
+            internal HudReading? Observe()
+            {
+                HudReading reading;
+                long stamp;
+                if(!Monitor.TryLatest(out reading,out stamp)){
+                    missing=town=death=0;
+                    return null;
+                }
+                // Many UI pulses can read the same capture. Only distinct frames count.
+                if(lastFrame.HasValue){
+                    if(stamp<=lastFrame.Value)return null;
+                    if(stamp-lastFrame.Value>MaxGap)missing=town=death=0;
+                }
+                lastFrame=stamp;
+                if(reading==HudReading.Field)sawFieldOrLoad=true;
+                // Sustained HUD loss can indicate loading. Once town is already visible,
+                // merely opening and closing a panel is insufficient evidence.
+                missing=reading==HudReading.NoHud ? missing+1 : 0;
+                if(missing>=2 && !alreadyTown)sawFieldOrLoad=true;
+                if(reading==HudReading.Town && !sawFieldOrLoad)alreadyTown=true;
+                town=reading==HudReading.Town && sawFieldOrLoad ? town+1 : 0;
+                death=reading==HudReading.Death ? death+1 : 0;
+                if(town>=Required)return HudReading.Town;
+                if(death>=Required)return HudReading.Death;
+                return null;
+            }
+        }
+        ReturnCheck returnCheck;
+        bool CheckingReturn { get { return returnCheck!=null; } }
+
+        void CancelReturnCheck()
+        {
+            if(CheckingReturn)EndReturnCheck("확인 중단",false);
+        }
+
+        void TickReturnCheck(long now)
+        {
+            var check=returnCheck;
+            if(check==null)return;
+            if(Active || Returning || Disposing || IsDisposed || !hudSettings.Enabled || !hudSettings.VerifyReturn){
+                CancelReturnCheck();
+                return;
+            }
+            string issue;
+            try{
+                var game=check.Game;
+                issue=now>=check.Expires ? "20초 안에 마을 화면 전환을 확인하지 못했습니다." :
+                    target!=game || !game.Valid ? "대상 창 변경" : game.Hidden ? "게임 창 숨김" :
+                    game.Minimized ? "게임 창 최소화" : game.Hung ? "게임 창 응답 없음" : null;
+                if(issue==null){
+                    if(check.Monitor==null)check.Monitor=OpenHud(game.Window,game.Pid);
+                    var result=check.Observe();
+                    if(!result.HasValue)return;
+                    if(result==HudReading.Death)issue="캐릭터 사망 화면 감지";
+                }
+            }catch(Exception e){issue="화면 확인 오류 · "+e.Message;}
+            EndReturnCheck(issue,true);
+        }
+
+        void EndReturnCheck(string issue,bool notify)
+        {
+            var check=returnCheck;
+            returnCheck=null;
+            if(check.Monitor!=null)check.Monitor.Dispose();
+            string detail=check.Sent+(issue==null ? " · 마을 화면 확인" : " · 귀환 미확인 · "+issue);
+            activity.Write("예약 귀환",detail);
+            RecordStop("예약 중지 · "+detail);
+            if(!notify || Disposing || IsDisposed)return;
+            SetNote(detail,issue!=null,true);
+            UpdateView();
+            if(issue!=null)NotifyProblem("예약 귀환",detail);
+            else if(trayIcon!=null && trayIcon.Visible){
+                try{trayIcon.ShowBalloonTip(6000,"KeyWindow · 예약 귀환",detail,ToolTipIcon.Info);}
+                catch(Exception e){activity.Write("알림 오류",e.Message);}
+            }
+        }
+
         void AddReturnKeyMenu()
         {
             returnItem=new ToolStripMenuItem("",null,delegate{
-                EditSchedule(()=>new ReturnKeyDialog(returnKey),dialog=>{
+                EditSchedule(()=>new ReturnKeyDialog(returnKey,hudSettings.Enabled && hudSettings.VerifyReturn),dialog=>{
                     returnKey=dialog.SelectedKey;
                     RefreshReturnKeyMenu();
                     activity.Write("귀환 키 설정",returnKey==Keys.None ? "끄기" : KeyName(returnKey));
@@ -46,6 +142,11 @@ namespace KeyWindow
             var savedAim=aim;
             var area=engine.Area;
             bool direct=engine.ForegroundOnly;
+            // Reuse a recent reading while the old monitor is still open. Never
+            // wait for a frame or postpone the scheduled stop for verification.
+            if(engine.DeathConfirmed){StopForDeath();return;}
+            HudReading? before=returnKey!=Keys.None && hudSettings.Enabled && hudSettings.VerifyReturn ?
+                engine.LatestHud : null;
             if(!Stop("예약 시간이 되어 중지했습니다.","예약 중지"))return;
             if(returnKey==Keys.None || game==null || !game.IsGame || game.Demo){
                 activity.Write("예약 중지","귀환 생략 · "+(returnKey==Keys.None ? "귀환 키 끄기" : "게임 미지정 또는 테스트"));
@@ -54,7 +155,8 @@ namespace KeyWindow
 
             // Let Windows finish restoring the game and processing queued key-ups.
             // Do not wait for a later session or try to cast more than once.
-            pendingReturn=new ReturnRequest{Game=game,Aim=savedAim,Area=area,Key=returnKey,Direct=direct,Next=now+350,Expires=now+2000};
+            pendingReturn=new ReturnRequest{Game=game,Aim=savedAim,Area=area,Key=returnKey,Direct=direct,
+                Before=before,Next=now+350,Expires=now+2000};
             activity.Write("예약 중지","귀환 키 "+KeyName(returnKey)+" 전송 대기 · "+TargetInfo());
             if(direct && (!game.Foreground || game.Minimized)){
                 FinishReturn("전체 화면이나 최대화 상태에서 게임이 비활성이라 귀환 키를 보내지 않았습니다.",true);
@@ -68,7 +170,7 @@ namespace KeyWindow
             var r=pendingReturn;
             if(now<r.Next)return;
             if(r.Down){
-                FinishReturn(null,false);
+                FinishReturn(null,false,now);
                 return;
             }
             try{
@@ -99,7 +201,7 @@ namespace KeyWindow
             }catch(Exception e){FinishReturn(e.Message,true);}
         }
 
-        void FinishReturn(string reason,bool error)
+        void FinishReturn(string reason,bool error,long? releasedAt=null)
         {
             var r=pendingReturn;
             pendingReturn=null;
@@ -116,6 +218,11 @@ namespace KeyWindow
                 detail+=" · 비활성 알림 실패";
                 error=true;
             }
+            if(releasedAt.HasValue && r.Down && !error && reason==null && hudSettings.Enabled && hudSettings.VerifyReturn){
+                returnCheck=new ReturnCheck(r.Before){Game=r.Game,Sent=key+" 1회 전송",Expires=releasedAt.Value+20000,
+                    Required=Math.Max(2,hudSettings.Confirmations),MaxGap=Math.Max(1000,2*hudSettings.IntervalMs)};
+                detail=returnCheck.Sent+" · 마을 화면 확인 중";
+            }
             ResetSample();
             activity.Write(error ? "귀환 키 오류" : "예약 중지",detail);
             if(Disposing || IsDisposed)return;
@@ -125,6 +232,7 @@ namespace KeyWindow
             }
             RecordStop("예약 중지 · "+detail);
             SetNote(detail,error);
+            if(CheckingReturn && releasedAt.HasValue)TickReturnCheck(releasedAt.Value);
             UpdateView();
         }
     }

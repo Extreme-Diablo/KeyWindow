@@ -41,7 +41,7 @@ namespace KeyWindow
             using(var form=new MainForm()){
                 Get<Timer>(form,"timer").Stop();
                 string example=Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,
-                    "..","ini","연속키 예제.ini"));
+                    "..","ini","연속키예제.ini"));
                 if(File.Exists(example))form.Display(Profile.Read(example),example);
                 else form.Display(TestProfiles.WithRules(),null);
                 form.SetStylePreference(AppStyle.Dark,()=>false);

@@ -404,7 +404,7 @@ namespace KeyWindow
         }
         static void CheckExample()
         {
-            string file=Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"..","ini","연속키 예제.ini"));
+            string file=Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"..","ini","연속키예제.ini"));
             if(!File.Exists(file))return;
             using(var m=new MainForm())
             using(var r=new ReceiverForm()){

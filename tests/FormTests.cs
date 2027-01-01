@@ -449,7 +449,7 @@ namespace KeyWindow
                     initial.DisabledRules.Count==0 && initial.Sequences.Count==0,"New file has no actions or sequences");
                 Expect(!Get<Button>(m,"run").Enabled,"Cannot run without binding");
                 // Render the shipped example when available without touching the user's session.
-                string example=Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"..","ini","연속키 예제.ini"));
+                string example=Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"..","ini","연속키예제.ini"));
                 if(File.Exists(example)){
                     var loaded=Profile.Read(example);
                     m.Display(loaded,example);

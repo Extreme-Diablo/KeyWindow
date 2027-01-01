@@ -249,6 +249,22 @@ namespace KeyWindow
                 form.Close();
             }
             Check(original.SequenceEqual(File.ReadAllBytes(example)),"Restoring other profiles preserves the example");
+            string old=Path.Combine(Path.GetDirectoryName(example),"연속키 예제.ini");
+            string unrelated=Path.Combine(Path.GetDirectoryName(state),"연속키 예제.ini");
+            var saved=new WindowSession{LastIni=old,RecentFiles=new System.Collections.Generic.List<string>{old,example,unrelated}};
+            saved.Save(state);
+            var migrated=WindowSession.Read(state);
+            Check(migrated.LastIni==example && migrated.RecentFiles.SequenceEqual(new[]{example,unrelated}),
+                "Only a missing packaged example migrates to the new name and history stays unique");
+            using(var form=Launch(state)){
+                Check(form.Text=="연속키예제" && form.ReadEditor().Start==Keys.F8,"Restore a renamed packaged example");
+                form.Close();
+            }
+            File.Copy(example,old);
+            try{
+                saved.Save(state);
+                Check(WindowSession.Read(state).LastIni==old,"An existing file with the old name remains selected");
+            }finally{File.Delete(old);}
         }
         static void RemoveLogs(string dir)
         {
@@ -374,7 +390,7 @@ namespace KeyWindow
             string state=Path.Combine(dir,"KeyWindow.state");
             string first=Path.Combine(dir,"한글 프로필.버전=1.ini");
             string second=Path.Combine(dir,"다른 이름.버전=2.ini");
-            string example=Path.Combine(dir,"ini","연속키 예제.ini");
+            string example=Path.Combine(dir,"ini","연속키예제.ini");
             Directory.CreateDirectory(dir);
             try { TestRecentFiles(dir);TestLegacySave(dir);Test(state,first,second,example);PortablePaths(dir);SessionOptions(state);return 0; }
             catch(Exception ex){Console.Error.WriteLine("FAIL "+ex);return 1;}

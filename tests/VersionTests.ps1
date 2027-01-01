@@ -28,11 +28,14 @@ function Build-AndReadKeyWindowVersion {
 
 try {
     $env:TEMP = $env:TMP = $scratch
-    foreach ($file in 'App.cs','Appearance.cs','Editor.cs','Engine.cs','Profile.cs','AimSession.cs','WindowSession.cs','ActivityLog.cs','Tray.cs','StopSchedule.cs','ParkingRecovery.cs','Diagnostics.cs','ScheduledReturn.cs','ReturnKeyDialog.cs','UpdateCheck.cs','Version.cs','build.ps1') {
+    foreach ($file in 'App.cs','Appearance.cs','Editor.cs','Engine.cs','Profile.cs','AimSession.cs','WindowSession.cs','ActivityLog.cs','Tray.cs','StopSchedule.cs','ParkingRecovery.cs','Diagnostics.cs','ScheduledReturn.cs','ReturnKeyDialog.cs','UpdateCheck.cs','HudPolicy.cs','HudCapture.cs','HudDetector.cs','HudMonitor.cs','HudSettings.cs','HudSettingsDialog.cs','HudPreview.cs','HudScene.cs','Version.cs','build.ps1') {
         Copy-Item -LiteralPath (Join-Path $root $file) -Destination $scratch
     }
     $assets = New-Item -ItemType Directory -Path $scratch -Name 'assets'
     Copy-Item -LiteralPath (Join-Path $root 'assets\KeyWindow.ico') -Destination $assets.FullName
+    $data = New-Item -ItemType Directory -Path $scratch -Name 'resources'
+    Copy-Item -LiteralPath (Join-Path $root 'resources\HudTemplates.bin') -Destination $data.FullName
+    Copy-Item -LiteralPath (Join-Path $root 'resources\HudScenes.bin') -Destination $data.FullName
     $scriptPath = Join-Path $scratch 'build.ps1'
     $exe = Join-Path $scratch 'KeyWindow.exe'
     $app = Join-Path $scratch 'App.cs'
@@ -41,6 +44,20 @@ try {
     $base = Build-AndReadKeyWindowVersion
     if ((Build-AndReadKeyWindowVersion) -ne $base) { throw 'Unchanged rebuild bumped the version.' }
     Write-Output "PASS file and product metadata, stable rebuild at $base"
+
+    # A change to embedded correlation data affects runtime recognition.
+    foreach ($resource in 'HudTemplates.bin','HudScenes.bin') {
+        $inputFile = Join-Path $data.FullName $resource
+        $bytes = [IO.File]::ReadAllBytes($inputFile)
+        $bytes[-1] = $bytes[-1] -bxor 1
+        [IO.File]::WriteAllBytes($inputFile,$bytes)
+        $updated = Build-AndReadKeyWindowVersion
+        if ($updated -le $base -or (Build-AndReadKeyWindowVersion) -ne $updated) {
+            throw "Changes to $resource must advance the app version exactly once."
+        }
+        Write-Output "PASS embedded $resource bytes participate in version changes"
+        $base = $updated
+    }
 
     # Seed the private copy only, keeping its current source fingerprint for each case.
     $cases = [ordered]@{

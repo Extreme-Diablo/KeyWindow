@@ -1,0 +1,158 @@
+using System;
+using System.Drawing;
+using System.Drawing.Imaging;
+using System.Windows.Forms;
+
+namespace KeyWindow
+{
+    internal static class HudTests
+    {
+        static void Check(bool value,string message)
+        {
+            if(!value)throw new Exception(message);
+            Console.WriteLine("PASS "+message);
+        }
+
+        static void Policy()
+        {
+            var policy=new HudPolicy();
+            Check(!policy.Update(HudReading.Uncertain,0) && policy.Update(HudReading.Field,100) &&
+                policy.Update(HudReading.Uncertain,500) && policy.Update(HudReading.Uncertain,2100) &&
+                policy.Allows(2499) && !policy.Allows(2500) && !policy.Update(HudReading.Uncertain,2500),
+                "Only field starts a run, and repeated uncertainty cannot extend 2 seconds");
+            Check(policy.Update(HudReading.Field,3000) && policy.Update(HudReading.Uncertain,3400) &&
+                policy.Update(HudReading.Field,5300) && policy.Update(HudReading.Uncertain,5700) &&
+                policy.Allows(7699) && !policy.Allows(7700),"A new colored frame clears the old deadline");
+            foreach(var state in new[]{HudReading.Mounted,HudReading.Town,HudReading.NoHud,
+                                       HudReading.BarMissing,HudReading.Empty}){
+                policy.Update(HudReading.Field,8000);
+                policy.Update(HudReading.Uncertain,8100);
+                Check(!policy.Update(state,8200) && !policy.Update(HudReading.Uncertain,8300),
+                    state+" cancels grace immediately");
+            }
+        }
+
+        static void Freshness()
+        {
+            var feed=new HudFeed(new HudSettings());
+            Check(feed.BlockReason(0)!=null,"No frame blocks the first input");
+            feed.Publish(HudReading.Field,100,true);
+            feed.Publish(HudReading.Uncertain,300,true);
+            feed.Publish(HudReading.Field,299,true);
+            Check(feed.BlockReason(1299)==null && feed.BlockReason(1300)!=null,
+                "A stale image expires even during grace");
+            feed.Publish(HudReading.Uncertain,1300,true);
+            Check(feed.BlockReason(1300)!=null,"A gap in capture invalidates field history");
+            feed.Publish(HudReading.Field,1500,true);
+            Check(feed.BlockReason(1495)==null,"A small presentation timestamp lead is tolerated");
+            feed.Publish(HudReading.Uncertain,1700,true);
+            feed.Publish(HudReading.Uncertain,2500,true);
+            feed.Publish(HudReading.Uncertain,3300,true);
+            Check(feed.BlockReason(3699)==null && feed.BlockReason(3700)!=null,
+                "A 2-second timeout applies between frame arrivals");
+            feed.Publish(HudReading.Field,4100,true);
+            feed.Publish(HudReading.Uncertain,4150,false);
+            Check(feed.BlockReason(4150)!=null && feed.Center==false,"A different HUD cannot reuse the earlier layout's grace");
+            feed.Publish(HudReading.Field,4170,false);
+            feed.Reset("retry");
+            feed.Publish(HudReading.Uncertain,4200,false);
+            Check(feed.BlockReason(4200)!=null,"Restarted capture cannot inherit field permission");
+        }
+
+        static void Detector()
+        {
+            var detector=new HudDetector();
+            foreach(Size size in new[]{new Size(1280,720),new Size(1024,768),new Size(2560,1080),
+                                       new Size(1,1),new Size(960,600)}){
+                using(var image=new Bitmap(size.Width,size.Height)){
+                    using(var g=Graphics.FromImage(image))g.Clear(Color.OrangeRed);
+                    var pixels=image.LockBits(new Rectangle(Point.Empty,size),ImageLockMode.ReadOnly,
+                        PixelFormat.Format32bppArgb);
+                    try{
+                        Check(detector.Read(pixels.Scan0,pixels.Stride,size.Width,size.Height)==HudReading.NoHud,
+                            "Flat saturated pixels cannot replace the required HUD "+size);
+                    }finally{image.UnlockBits(pixels);}
+                }
+            }
+        }
+
+        static void Input()
+        {
+            using(var receiver=new ReceiverForm()){
+                var profile=TestProfiles.WithRules();
+                profile.MinPress=profile.MaxPress=20;
+                foreach(var row in profile.Rules)row.Pause=false;
+                var seq=new KeySequence{Slot=1,Trigger=Keys.F5,Steps={
+                    new SequenceStep{Key=Keys.A,WaitMs=100},new SequenceStep{Key=Keys.B,WaitMs=100}}};
+                TestHud source=null;
+                int opens=0;
+                bool focus=true;
+                var engine=new Engine(Target.ForTest(receiver.Handle),profile,null,()=>focus);
+                engine.OpenHud=delegate{
+                    opens++;
+                    return source=new TestHud{Block="waiting",Center=true};
+                };
+                engine.StartSequence(seq,0);
+                Check(engine.Running && engine.Count==0 && engine.Progress(seq,0).Value.Paused,
+                    "Starting a standalone sequence cannot leak its first press");
+                engine.Start(10);
+                Check(engine.Count==0 && opens==1 && engine.HudBlock=="waiting",
+                    "Adding regular keys also waits for the same capture");
+                source.Block=null;
+                engine.Tick(100,false);
+                Check(engine.FourHeld && engine.PressCount(Keys.A)==1 && engine.CenterHud==true,
+                    "First field reading starts both paths");
+                engine.Tick(120,false);
+                source.Block="town";
+                engine.Tick(140,false);
+                int count=engine.Count;
+                engine.Tick(2000,false);
+                Check(!engine.FourHeld && engine.Count==count && engine.Progress(seq,2000).Value.RemainingMs==80,
+                    "Town releases exempt holds and freezes sequence delays");
+                source.Block=null;
+                focus=false;
+                engine.Tick(2100,false);
+                Check(engine.FocusPaused && engine.Count==count && source.Closed && engine.HudStatus==null,
+                    "Direct play drops capture and stays paused when focus is lost");
+                focus=true;
+                engine.Tick(2190,false);
+                Check(opens==2 && engine.Count==count && engine.HudBlock=="waiting",
+                    "Direct play waits for a new reading after focus returns");
+                source.Block=null;
+                source.Center=false;
+                engine.Tick(2200,false);
+                engine.Tick(2279,false);
+                Check(engine.FourHeld && engine.FourCount==2 && engine.PressCount(Keys.B)==0 &&
+                    engine.CenterHud==false,"Left HUD resumes ordinary holds and the remaining sequence wait");
+                engine.Tick(2280,false);
+                Check(engine.PressCount(Keys.B)==1,"The next sequence step runs at its remaining deadline");
+                engine.Tick(2290,false,false,true);
+                count=engine.Count;
+                engine.Tick(2600,false,false,true);
+                Check(source.Closed && !engine.FourHeld && engine.Count==count && opens==2,
+                    "Tray pause disposes capture and holds all keys up");
+                engine.Tick(2700,false);
+                Check(opens==3 && engine.Count==count,"Tray resume requires a fresh positive");
+                engine.Stop();
+                Check(source.Closed && !engine.Running,"Stopping releases capture without waiting for another frame");
+                engine.Start(3000);
+                Check(opens==4 && engine.Count==0,"Starting ordinary keys alone also waits for capture");
+                engine.Stop();
+                Application.DoEvents();
+            }
+        }
+
+        [STAThread] public static int Main()
+        {
+            try{
+                Application.EnableVisualStyles();
+                Application.SetCompatibleTextRenderingDefault(false);
+                Policy();
+                Freshness();
+                Detector();
+                Input();
+                return 0;
+            }catch(Exception e){Console.Error.WriteLine("FAIL "+e);return 1;}
+        }
+    }
+}

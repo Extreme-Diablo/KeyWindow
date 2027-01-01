@@ -1,0 +1,31 @@
+using System;
+
+namespace KeyWindow
+{
+    // Private window tests have no game pixels. Supply their frame state explicitly.
+    internal sealed class TestHud : IHudMonitor
+    {
+        internal string Block { get; set; }
+        internal bool Center { get; set; }
+        internal bool Closed { get; private set; }
+        internal HudReading? Reading { get; set; }
+        internal long Stamp { get; set; }
+        public HudAction Action { get; set; }
+
+        public bool TryLatest(out HudReading reading,out long stamp)
+        {
+            reading=Reading.GetValueOrDefault();
+            stamp=Stamp;
+            return !Closed && Reading.HasValue;
+        }
+
+        public string BlockReason(out bool? center)
+        {
+            if(Closed)throw new ObjectDisposedException("TestHud");
+            center=Center;
+            return Block;
+        }
+
+        public void Dispose() { Closed=true; }
+    }
+}

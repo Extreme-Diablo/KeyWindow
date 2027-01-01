@@ -9,6 +9,7 @@ namespace KeyWindow
     internal static class ParkingTests
     {
         const BindingFlags Private=BindingFlags.Instance|BindingFlags.NonPublic;
+        static int hudOpens;
         [DllImport("user32.dll")] static extern IntPtr MonitorFromWindow(IntPtr window,uint flags);
         [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr window);
         [DllImport("user32.dll")] static extern bool IsIconic(IntPtr window);
@@ -118,6 +119,10 @@ namespace KeyWindow
         static void Bind(MainForm f,Target target)
         {
             if(f.Handle==IntPtr.Zero || f.Visible)throw new Exception("Expected a hidden helper");
+            f.OpenHud=delegate{
+                hudOpens++;
+                throw new InvalidOperationException("An inactive private window requested HUD capture");
+            };
             f.Display(TestProfiles.WithRules(),null);
             typeof(MainForm).GetField("target",Private).SetValue(f,target);
             typeof(MainForm).GetMethod("UpdateView",Private).Invoke(f,null);
@@ -829,6 +834,59 @@ namespace KeyWindow
                 }
             }finally{SetThreadDpiAwarenessContext(oldDpi);}
         }
+        static void WindowedHudTransitions()
+        {
+            using(var game=new PrivateGame()){
+                game.Show();
+                Application.DoEvents();
+                var target=GameTarget(game);
+                var background=GetForegroundWindow();
+                Check(background!=IntPtr.Zero && background!=target.Window,"The private game starts inactive");
+                // Only the injected foreground snapshot changes. The real window never gains focus.
+                var front=target.Window;
+                var engine=new Engine(target,TestProfiles.WithRules(),readForeground:()=>front);
+                TestHud source=null;
+                int opens=0;
+                engine.OpenHud=delegate{
+                    opens++;
+                    return source=new TestHud{Block="waiting"};
+                };
+                try{
+                    engine.Start(0);
+                    Check(opens==1 && engine.Count==0 && engine.HudBlock=="waiting",
+                        "Windowed foreground start waits for a positive reading");
+                    source.Block="town";
+                    engine.Tick(100,false);
+                    Check(engine.HudBlock=="town" && engine.Count==0,"Foreground town keeps ordinary input blocked");
+                    front=background;
+                    engine.Tick(200,false);
+                    Check(source.Closed && opens==1 && engine.HudStatus==null && engine.FourHeld,
+                        "Background input immediately ignores the old town reading and closes capture");
+                    int count=engine.Count;
+                    front=target.Window;
+                    engine.Tick(300,false);
+                    Check(opens==2 && !engine.FourHeld && engine.Count==count && engine.HudBlock=="waiting",
+                        "Returning to the foreground requires a new positive reading");
+                    source.Block=null;
+                    engine.Tick(400,false);
+                    Check(engine.FourHeld,"The fresh field reading re-arms the hold");
+                    front=background;
+                    engine.Tick(500,false,false,true);
+                    count=engine.Count;
+                    engine.Tick(600,false,false,true);
+                    Check(source.Closed && !engine.FourHeld && engine.Count==count && opens==2,
+                        "Tray suspension overrides background input");
+                    engine.Tick(700,false);
+                    Check(engine.FourHeld && opens==2,"Tray resume in the background skips capture");
+                    engine.Stop();
+
+                    var seq=new KeySequence{Slot=1,Trigger=Keys.F5,Steps={new SequenceStep{Key=Keys.B,WaitMs=300}}};
+                    engine.StartSequence(seq,800);
+                    Check(engine.SequenceOnly && engine.PressCount(Keys.B)==1 && opens==2 && !game.ReceivedFocus,
+                        "A standalone background sequence sends its first key without opening capture");
+                }finally{engine.Stop();}
+            }
+        }
         static void MissingForeground()
         {
             using(var game=new PrivateGame())
@@ -1400,6 +1458,7 @@ namespace KeyWindow
                 NativeRestoreRearms(false);
                 PredictedAim();
                 ShiftedAim();
+                WindowedHudTransitions();
                 MissingForeground();
                 AutomaticRecovery();
                 ClientSizeTolerance();
@@ -1407,6 +1466,7 @@ namespace KeyWindow
                 DisplayChanges();
                 PointRetries();
                 InterruptedAim();
+                Check(hudOpens==0,"No HUD capture for ordinary, off-screen, minimized or restored background windows");
                 return 0;
             }catch(Exception ex){Console.Error.WriteLine(ex);return 1;}
         }

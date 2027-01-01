@@ -66,7 +66,7 @@ namespace KeyWindow
                 Check(f.ShowIcon && f.Icon!=null && f.Icon.Width==32 && f.Icon.Height==32,
                       "Embedded window icon loads without an external ICO file");
                 var loaded=f.ReadEditor();
-                Check(f.Text=="연속키 예제" && Field<string>(f,"path")==example &&
+                Check(f.Text=="연속키예제" && Field<string>(f,"path")==example &&
                       Field<string>(f,"lastIni")==example && !Field<bool>(f,"dirty") &&
                       loaded.Rules.Count==1 && loaded.Rules[0].Key==Keys.D5 && loaded.Rules[0].Hold &&
                       loaded.Sequences.Count==1 && loaded.Sequences[0].Trigger==Keys.F9 &&
@@ -329,7 +329,7 @@ namespace KeyWindow
             string dir=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"Startup-"+Guid.NewGuid().ToString("N"));
             string state=Path.Combine(dir,"KeyWindow.state");
             string ini=Path.Combine(dir,"English.ini");
-            string example=Path.Combine(dir,"ini","연속키 예제.ini");
+            string example=Path.Combine(dir,"ini","연속키예제.ini");
             Directory.CreateDirectory(Path.GetDirectoryName(example));
             try{
                 TestInvalidExample(state,example);

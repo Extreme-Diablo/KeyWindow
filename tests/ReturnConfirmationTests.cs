@@ -1,0 +1,258 @@
+using System;
+using System.Reflection;
+using System.Windows.Forms;
+
+namespace KeyWindow
+{
+    internal static class ReturnConfirmationTests
+    {
+        const BindingFlags Private=BindingFlags.Instance|BindingFlags.NonPublic;
+        const long Due=900000,Released=Due+600;
+
+        static void Check(bool ok,string label)
+        {
+            if(!ok)throw new Exception(label);
+            Console.WriteLine("PASS "+label);
+        }
+
+        // This private receiver has its own HWND. It never takes focus and all HUD
+        // samples come from TestHud, including the reading immediately before stop.
+        sealed class Receiver : Form
+        {
+            internal int Downs,Ups;
+            internal bool FocusReceived;
+
+            internal Receiver()
+            {
+                Text="KeyWindow private return confirmation";
+                ShowInTaskbar=false;
+                Opacity=0;
+                Show();
+            }
+            protected override bool ShowWithoutActivation { get { return true; } }
+            protected override CreateParams CreateParams
+            {
+                get { var p=base.CreateParams;p.ExStyle|=0x08000020;return p; }
+            }
+            protected override void WndProc(ref Message m)
+            {
+                if(m.Msg==7)FocusReceived=true;
+                if(m.Msg==6){m.Result=IntPtr.Zero;return;}
+                if(m.Msg==0x100 || m.Msg==0x101){
+                    if(m.WParam.ToInt32()==(int)Keys.T){
+                        if(m.Msg==0x100)Downs++;
+                        else Ups++;
+                    }
+                    m.Result=IntPtr.Zero;
+                    return;
+                }
+                base.WndProc(ref m);
+            }
+            internal Target Bind()
+            {
+                var ctor=typeof(Target).GetConstructor(Private,null,
+                    new[]{typeof(IntPtr),typeof(uint),typeof(bool),typeof(string)},null);
+                var game=(Target)ctor.Invoke(new object[]{Handle,Target.ForTest(Handle).Pid,false,Text});
+                typeof(Target).GetProperty("IsGame").GetSetMethod(true).Invoke(game,new object[]{true});
+                return game;
+            }
+        }
+
+        sealed class Scenario : IDisposable
+        {
+            internal readonly MainForm Form=new MainForm();
+            internal readonly Receiver Game=new Receiver();
+            internal readonly TestHud Before=new TestHud(),After=new TestHud();
+            internal readonly Engine Engine;
+            internal int Opens,Warnings;
+            internal bool Checking { get { return Get<object>("returnCheck")!=null; } }
+            internal string Stop { get { return Get<string>("lastStop"); } }
+            internal bool Single { get { return Game.Downs==1 && Game.Ups==1 && !Game.FocusReceived; } }
+
+            internal Scenario()
+            {
+                Get<Timer>("timer").Stop();
+                var profile=TestProfiles.WithRules();
+                foreach(var rule in profile.Rules)rule.Delay=1000;
+                Form.Display(profile,null);
+                var game=Game.Bind();
+                Set("target",game);
+                Engine=new Engine(game,profile,readForeground:()=>game.Window);
+                Engine.OpenHud=()=>Before;
+                Set("engine",Engine);
+                Form.OpenHud=(window,pid)=>{
+                    if(window!=game.Window || pid!=game.Pid || Engine.Running || !Before.Closed)
+                        throw new Exception("Wrong binding or verification before stop");
+                    Opens++;
+                    return After;
+                };
+                Form.ProblemReported+=delegate{Warnings++;};
+            }
+            internal T Get<T>(string name){return (T)typeof(MainForm).GetField(name,Private).GetValue(Form);}
+            internal void Set(string name,object value){typeof(MainForm).GetField(name,Private).SetValue(Form,value);}
+            internal void Call(string name,params object[] args){typeof(MainForm).GetMethod(name,Private).Invoke(Form,args);}
+
+            internal void Start(HudReading? before=null,bool cancel=false)
+            {
+                Before.Reading=before;
+                Before.Stamp=1;
+                Engine.Start(0);
+                Call("RunStarted",0L);
+                Call("ScheduleAfter",15,0L);
+                Form.SampleControls(false,k=>false,Due);
+                Form.SampleControls(false,k=>false,Due+350);
+                Application.DoEvents();
+                if(Opens!=0 || Game.Downs!=1 || Game.Ups!=0)throw new Exception("Expected pending key-up");
+                if(cancel)Call("Stop","cancel","manual");
+                else Form.SampleControls(false,k=>false,Released);
+                Application.DoEvents();
+            }
+            internal void Frame(int elapsed,HudReading? reading,long? stamp=null)
+            {
+                After.Reading=reading;
+                After.Stamp=stamp ?? elapsed;
+                Call("TickReturnCheck",Released+elapsed);
+            }
+            public void Dispose(){Form.Dispose();Game.Dispose();}
+        }
+
+        static void VerifyTransition()
+        {
+            foreach(bool enabled in new[]{true,false}){
+                using(var dialog=new ReturnKeyDialog(Keys.T,enabled)){
+                    bool shown=false;
+                    foreach(Control control in dialog.Controls)
+                        shown|=control.Text.Contains("마을 도착 확인 "+(enabled ? "켜짐" : "꺼짐"));
+                    Check(shown,"Return dialog reflects the effective verification setting "+enabled);
+                }
+            }
+            using(var s=new Scenario()){
+                Check(s.Form.hudSettings.Enabled && s.Form.hudSettings.VerifyReturn &&
+                    s.Form.hudSettings.Confirmations==3,"Return confirmation is enabled by default");
+                s.Start(HudReading.Field);
+                Check(s.Checking && !s.Engine.Running && s.Opens==1 && s.Single &&
+                    s.Get<object>("pendingReturn")==null && s.Get<ActionControl>("run").Enabled &&
+                    s.Get<ActionControl>("load").Enabled,"One released key starts observation without locking controls");
+                s.Call("ScheduleAfter",30,Released);
+                s.Frame(300,HudReading.Town);
+                s.Frame(310,HudReading.Town,300);
+                s.Frame(320,HudReading.Town,299);
+                s.Frame(600,HudReading.Town);
+                Check(s.Checking && !s.After.Closed,"Repeated or older captures cannot confirm town");
+                s.Frame(900,HudReading.Town);
+                s.Frame(22000,null);
+                Check(!s.Checking && s.After.Closed && s.Single && s.Warnings==0 && s.Get<int>("pendingMinutes")==30 &&
+                    s.Stop.Contains("마을 화면 확인") && !s.Stop.Contains("확인 중"),
+                    "Fresh pre-stop field and three town frames confirm the screen and retain the next schedule");
+            }
+            using(var s=new Scenario()){
+                s.Form.hudSettings.Confirmations=1;
+                s.Start();
+                s.Frame(300,HudReading.NoHud);
+                s.Frame(600,HudReading.NoHud);
+                s.Frame(900,HudReading.Town);
+                Check(s.Checking,"Even the lowest setting requires two independent town frames");
+                s.Frame(1200,HudReading.Uncertain);
+                s.Frame(1500,HudReading.Town);
+                s.Frame(1800,null);
+                s.Frame(2100,HudReading.Town);
+                s.Frame(4200,HudReading.Town);
+                Check(s.Checking,"Uncertainty, missing data and long capture gaps reset the count");
+                s.Frame(4500,HudReading.Town);
+                Check(!s.Checking && s.Warnings==0 && s.Single && s.After.Closed,
+                    "Sustained HUD loss followed by stable town confirms without another key");
+            }
+            using(var s=new Scenario()){
+                s.Form.hudSettings.Confirmations=5;
+                s.Start();
+                s.Frame(300,HudReading.Field);
+                for(int i=2;i<=5;i++)s.Frame(300*i,HudReading.Town);
+                Check(s.Checking,"Post-release field uses the configured five-frame threshold");
+                s.Frame(1800,HudReading.Town);
+                Check(!s.Checking && s.After.Closed && s.Single && s.Warnings==0,"Fifth town frame confirms");
+            }
+        }
+
+        static void VerifyFailures()
+        {
+            using(var s=new Scenario()){
+                s.Start(HudReading.Town);
+                for(int i=1;i<=6;i++)s.Frame(i*300,i<=2 ? HudReading.NoHud : HudReading.Town);
+                Check(s.Checking,"Pre-existing town cannot be confirmed by a brief HUD loss immediately after release");
+            }
+            using(var s=new Scenario()){
+                s.Engine.Start(0);
+                s.Call("RunStarted",0L);
+                s.Call("ScheduleAfter",15,0L);
+                s.Before.Action=HudAction.Stop;
+                s.Before.Block="캐릭터 사망";
+                s.Form.SampleControls(true,k=>false,Due);
+                s.Form.SampleControls(false,k=>false,Due+350);
+                Application.DoEvents();
+                Check(!s.Engine.Running && s.Warnings==1 && s.Game.Downs==0 && s.Opens==0 &&
+                    s.Stop.Contains("사망"),"Confirmed death takes priority over a simultaneous scheduled return");
+            }
+            using(var s=new Scenario()){
+                s.Start(HudReading.Town);
+                for(int i=1;i<=9;i++)s.Frame(i*300,i==4 || i==5 ? HudReading.NoHud : HudReading.Town);
+                s.Frame(19999,HudReading.Town);
+                Check(s.Checking,"Already in town or a panel over town cannot prove a transition");
+                s.Frame(20000,HudReading.Town);
+                Check(!s.Checking && s.Single && s.After.Closed && s.Stop.Contains("귀환 미확인") &&
+                    s.Warnings==1 && s.Get<string>("lastInputError")==null,
+                    "Timeout reports unconfirmed without marking delivery as failed");
+            }
+            using(var s=new Scenario()){
+                s.Start(HudReading.Field);
+                s.Frame(300,HudReading.Death);
+                s.Frame(600,HudReading.Death);
+                s.Frame(610,HudReading.Death,600);
+                Check(s.Checking,"Duplicate death samples do not end verification early");
+                s.Frame(900,HudReading.Death);
+                Check(!s.Checking && s.After.Closed && s.Single && s.Stop.Contains("사망") && s.Warnings==1,
+                    "Stable death ends verification without a retry");
+            }
+            foreach(string action in new[]{"replaced","hidden","title","restart","dispose"}){
+                using(var s=new Scenario()){
+                    s.Start(HudReading.Field);
+                    s.Frame(300,HudReading.Town);
+                    s.Frame(600,HudReading.Town);
+                    if(action=="replaced")s.Set("target",s.Game.Bind());
+                    if(action=="hidden")s.Game.Hide();
+                    if(action=="title")s.Game.Text+=" changed";
+                    if(action=="restart")s.Call("RunStarted",Released+700);
+                    if(action=="dispose")s.Form.Dispose();
+                    if(action!="dispose")s.Frame(900,HudReading.Town);
+                    Check(!s.Checking && s.After.Closed && s.Opens==1 && s.Single &&
+                        s.Warnings==(action=="restart" || action=="dispose" ? 0 : 1),
+                        "No pending confirmation can cross "+action);
+                }
+            }
+            using(var s=new Scenario()){
+                s.Form.OpenHud=delegate{throw new InvalidOperationException("no capture");};
+                s.Start();
+                Check(!s.Checking && s.Single && s.Stop.Contains("귀환 미확인") && s.Warnings==1,
+                    "Capture failure is reported once and never repeats input");
+            }
+            foreach(string action in new[]{"disabled","no check","cancel"}){
+                using(var s=new Scenario()){
+                    if(action=="disabled")s.Form.hudSettings.Enabled=false;
+                    if(action=="no check")s.Form.hudSettings.VerifyReturn=false;
+                    s.Start(null,action=="cancel");
+                    Check(!s.Checking && s.Opens==0 && s.Single && s.Warnings==0,"No observation on "+action);
+                }
+            }
+        }
+
+        [STAThread] public static int Main()
+        {
+            try{
+                Application.EnableVisualStyles();
+                Application.SetCompatibleTextRenderingDefault(false);
+                VerifyTransition();
+                VerifyFailures();
+                return 0;
+            }catch(Exception e){Console.Error.WriteLine("FAIL "+e);return 1;}
+        }
+    }
+}

@@ -22,7 +22,7 @@ namespace KeyWindow
         Icon unboundIcon;
         ContextMenuStrip trayMenu;
         ToolStripMenuItem trayTitle,trayStatus,pauseItem,stopItem,recoverItem,scheduleItem,cancelItem,filesItem;
-        ToolStripMenuItem updateItem;
+        ToolStripMenuItem updateItem,hudItem;
         readonly StopSchedule schedule=new StopSchedule();
         int pendingMinutes;
         long? startedAt;
@@ -98,6 +98,8 @@ namespace KeyWindow
             trayMenu.Items.Add(new ToolStripMenuItem("실행 상태 진단",null,delegate{OpenDiagnostics();}){
                 ShortcutKeyDisplayString="Ctrl+D"
             });
+            hudItem=new ToolStripMenuItem("화면 인식 설정…",null,delegate{EditHudSettings();});
+            trayMenu.Items.Add(hudItem);
             pauseItem=new ToolStripMenuItem("일시정지",null,delegate{ToggleTrayPause(clock.ElapsedMilliseconds);});
             stopItem=new ToolStripMenuItem("중지",null,delegate{
                 if(!Active && !Returning)return;
@@ -140,11 +142,13 @@ namespace KeyWindow
         string TrayState()
         {
             if(Returning)return "귀환 키 전송 중";
+            if(CheckingReturn)return "마을 화면 확인 중";
             if(!valid)return "설정 확인";
             if(!Active)return target==null ? "대상 미지정" : target.Demo ? "테스트 준비" : "준비";
             if(trayPaused)return "전체 일시정지";
             if(engine.WaitingForWindow)return engine.WaitStatus;
             if(engine.FocusPaused)return "게임 복귀 대기";
+            if(engine.HudBlock!=null)return engine.HudBlock;
             return state.Text;
         }
         string ScheduleText(long now)
@@ -178,6 +182,7 @@ namespace KeyWindow
             updateItem.Text=updateQuery!=null ? "업데이트 확인 중…" : pendingUpdate!=null ? "업데이트 확인 결과" : "업데이트 확인";
             updateItem.Enabled=!busy && updateQuery==null;
             scheduleItem.Enabled=!Returning && !choosingTime;
+            hudItem.Enabled=!Active && !Returning && !CheckingReturn && !choosingTime;
         }
         void UpdateTray()
         {
@@ -285,6 +290,7 @@ namespace KeyWindow
         }
         void RunStarted(long now)
         {
+            CancelReturnCheck();
             startedAt=now;
             if(pendingMinutes>0){
                 schedule.After(now,pendingMinutes);

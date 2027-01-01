@@ -318,6 +318,54 @@ namespace KeyWindow
         Func<bool> hasGameFocus;
         readonly Func<IntPtr> readForeground;
         internal Func<AimSession> ReadAim { get; set; }
+        IHudMonitor hud;
+        internal Func<IHudMonitor> OpenHud { get; set; }
+        internal string HudBlock { get; private set; }
+        internal bool? CenterHud { get; private set; }
+        internal HudAction HudRequest { get; private set; }
+        internal HudReading? LatestHud {
+            get {
+                HudReading reading;
+                long stamp;
+                return hud!=null && hud.TryLatest(out reading,out stamp) ? (HudReading?)reading : null;
+            }
+        }
+        internal bool DeathConfirmed {
+            get {
+                if(hud==null || target.Minimized ||
+                    (ForegroundOnly ? !hasGameFocus() : readForeground==null || readForeground()!=target.Window))return false;
+                bool? center;
+                hud.BlockReason(out center);
+                return hud.Action==HudAction.Stop;
+            }
+        }
+        internal string HudStatus { get { return HudBlock ?? (CenterHud.HasValue ?
+            (CenterHud.Value ? "가운데 HUD" : "왼쪽 HUD") : null); } }
+
+        void CloseHud()
+        {
+            if(hud!=null)hud.Dispose();
+            hud=null;
+            HudBlock=null;
+            HudRequest=HudAction.None;
+            CenterHud=null;
+        }
+
+        void SampleHud(bool foreground)
+        {
+            if(OpenHud==null || Probing)return;
+            if(!foreground || target.Minimized){
+                // Background play is independent of capture. Discard both the last
+                // reading and its grace period before the game regains focus.
+                CloseHud();
+                return;
+            }
+            if(hud==null)hud=OpenHud();
+            bool? center;
+            HudBlock=hud.BlockReason(out center);
+            HudRequest=hud.Action;
+            CenterHud=center;
+        }
         internal bool UsesMouse {
             get { return slots.Exists(s=>Profile.IsMouse(s.Rule.Key)) ||
                 sequences.Exists(s=>s.Sequence.Steps.Exists(step=>Profile.IsMouse(step.Key))); }
@@ -536,6 +584,7 @@ namespace KeyWindow
 
         internal void ChangeDisplay(bool direct,long now)
         {
+            CloseHud();
             if(direct==ForegroundOnly)return;
             TickSequences(now,true);
             foreach(var slot in slots)Release(slot);
@@ -631,6 +680,7 @@ namespace KeyWindow
         {
             if(!Running || Probing || !target.IsGame || target.Demo || !target.StillOwned)
                 throw new InvalidOperationException(error.Message,error);
+            CloseHud();
             bool first=!RecoveryPending;
             if(first){
                 recoveryStarted=now;
@@ -703,13 +753,16 @@ namespace KeyWindow
                 // Direct play's focus predicate already pauses hidden and minimized windows.
                 target.CheckAvailable(!ForegroundOnly);
                 bool synced=!suspendAll && SyncGameWindow(nowMs,waitForAim);
+                // Use the same foreground snapshot as input routing, including the
+                // first tick of ordinary keys and standalone sequences.
+                SampleHud(synced && (ForegroundOnly || lastForeground==true));
                 if(!waitForAim)CheckGameSize();
                 FocusPaused=!suspendAll && ForegroundOnly && !synced;
                 if (sequences.Count!=0)
-                    TickSequences(nowMs,paused || waitForAim || !synced);
+                    TickSequences(nowMs,paused || waitForAim || !synced || HudBlock!=null);
                 // Focus loss suspends every rule, including rows exempt from the
                 // manual pause key. Never send a background activation in this mode.
-                if(FocusPaused || suspendAll){
+                if(FocusPaused || suspendAll || HudBlock!=null){
                     foreach(Slot slot in slots){
                         Release(slot);
                         slot.Paused=true;
@@ -771,6 +824,7 @@ namespace KeyWindow
         public void Stop()
         {
             Running = false;
+            CloseHud();
             FocusPaused=false;
             Probing = false;
             SequenceOnly = false;

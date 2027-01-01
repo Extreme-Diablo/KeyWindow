@@ -500,7 +500,7 @@ namespace KeyWindow
         bool keepVisible,showingRestore;
         string parkingError;
         readonly Choice window,parkMode,style;
-        readonly ActionControl fresh,load,recent,save,saveAs,game,demo,run;
+        readonly ActionControl fresh,load,recent,save,saveAs,game,demo,run,hudButton;
         readonly List<string> recentFiles=new List<string>();
         readonly ContextMenuStrip recentMenu=new ContextMenuStrip{ShowImageMargin=false,ShowItemToolTips=true,
             Renderer=new RecentMenuRenderer()};
@@ -510,6 +510,8 @@ namespace KeyWindow
         string savedSettings;
         Target target,savedGame;
         Engine engine;
+        internal HudSettings hudSettings=new HudSettings();
+        internal Func<IntPtr,uint,IHudMonitor> OpenHud;
         GameDisplay runDisplay;
         ReceiverForm receiver;
         AimSession aim;
@@ -524,13 +526,14 @@ namespace KeyWindow
         string path,folder,invalid,lastIni;
         long checkTargetAt;
         string notice;
-        bool noticeError;
+        bool noticeError,showNotice;
         bool Active {get{return engine!=null && engine.Running;}}
         public MainForm() : this(null) {}
         internal MainForm(string statePath) : this(statePath,null) {}
         internal MainForm(string statePath,Func<string,Target> startupFinder)
         {
             this.statePath=statePath;
+            OpenHud=(handle,pid)=>new HudMonitor(handle,pid,hudSettings);
             gameFinder=startupFinder;
             activity=new ActivityLog(statePath);
             activity.Write("앱 시작","KeyWindow "+Application.ProductVersion);
@@ -593,23 +596,25 @@ namespace KeyWindow
             autoPark=new OptionCheck{Text="자동 최소화",Bounds=Box(8,58,99,30)};
             g.Controls.Add(autoPark);
             parkToggle=ActionButton(g,"최소화",108,58,61,30,ToggleParking);
-            tip.SetToolTip(parkMode,"헬퍼에서 숨길 때 적용됩니다. Windows에서 직접 최소화하면 실제 최소화로 인식하며 게임에 따라 스킬이나 조준이 멈출 수 있습니다.");
+            tip.SetToolTip(parkMode,"일반 창은 화면 밖 이동과 실제 최소화 모두 입력을 계속 보냅니다. 실제 최소화 중에는 새 조준 좌표를 전달할 수 없습니다.");
             tip.SetToolTip(autoPark,"일반 창에서 실행 중 다른 창으로 전환하면 게임 창을 자동으로 숨깁니다.");
             tip.SetToolTip(parkToggle,"게임 창을 최소화하거나 원래 위치로 돌립니다. 수동 복구하면 다음 창 전환까지 유지됩니다.");
-            fresh=ActionButton(this,"새파일",14,633,57,39,delegate { FileCommand("new"); });
-            load=ActionButton(this,"열기",75,633,50,39,delegate { FileCommand("open"); });
-            recent=ActionButton(this,"최근 파일",129,633,80,39,delegate { ShowRecentFiles(); });
-            save=ActionButton(this,"저장",213,633,50,39,delegate { FileCommand("save"); });
-            saveAs=ActionButton(this,"다른 이름",267,633,75,39,delegate { FileCommand("as"); });
+            fresh=ActionButton(this,"새파일",14,633,61,39,delegate { FileCommand("new"); });
+            load=ActionButton(this,"열기",79,633,46,39,delegate { FileCommand("open"); });
+            recent=ActionButton(this,"최근 파일",129,633,77,39,delegate { ShowRecentFiles(); });
+            save=ActionButton(this,"저장",210,633,46,39,delegate { FileCommand("save"); });
+            saveAs=ActionButton(this,"다른 이름",260,633,78,39,delegate { FileCommand("as"); });
             saveAs.AccessibleName="다른 이름으로 저장";
-            demo=ActionButton(this,"테스트",352,633,74,39,ShowReceiver);
+            demo=ActionButton(this,"테스트",342,633,60,39,ShowReceiver);
+            hudButton=ActionButton(this,"화면 인식",406,633,80,39,delegate{EditHudSettings();});
+            hudButton.AccessibleName="화면 인식 설정";
             tip.SetToolTip(demo,"테스트 창을 열거나 닫습니다. 닫으면 이전 게임 창을 다시 확인합니다.");
-            run=ActionButton(this,"반복 시작",432,633,131,39,delegate { if(Active || Returning)Stop("중지했습니다.","중지 버튼");else StartRun(Keys.None,clock.ElapsedMilliseconds); });
-            ActionButton(this,"닫기",569,633,77,39,delegate {Close();});
+            run=ActionButton(this,"반복 시작",490,633,98,39,delegate { if(Active || Returning)Stop("중지했습니다.","중지 버튼");else StartRun(Keys.None,clock.ElapsedMilliseconds); });
+            ActionButton(this,"닫기",592,633,54,39,delegate {Close();});
             tip.SetToolTip(fresh,"Ctrl+N");tip.SetToolTip(load,"Ctrl+O");tip.SetToolTip(save,"Ctrl+S");
             tip.SetToolTip(recent,"최근 파일 열기  Ctrl+Shift+O");
             tip.SetToolTip(saveAs,"다른 이름으로 저장  Ctrl+Shift+S");
-            tip.SetToolTip(run,"시작 좌표 없이 반복합니다. 백그라운드 클릭에는 게임 안에서 시작 키로 좌표를 지정하세요.\n전체 화면과 최대화 창에서는 게임이 활성화될 때 입력을 시작합니다.");
+            tip.SetToolTip(run,"화면 인식은 게임이 활성 상태일 때만 적용됩니다. 비활성 일반 창에는 화면 확인 없이 입력합니다.\n백그라운드 클릭에는 게임 안에서 시작 키로 좌표를 지정하세요.\n전체 화면과 최대화 창에서는 게임이 활성화될 때 입력을 시작합니다.");
             state=Caption(this,"",15,679,92,23,Accent,13,true);
             meter=Caption(this,"",107,679,449,23,Muted,13);
             modified=Caption(this,"",558,679,88,23,Amber,12);
@@ -656,13 +661,14 @@ namespace KeyWindow
                 parkMode.SelectedIndex=previous.NativeMinimize ? 1 : 0;
                 style.SelectedIndex=(int)previous.Style;
                 returnKey=previous.ReturnKey;
+                hudSettings=previous.Hud;
                 lastIni=previous.LastIni;
                 if(previous.RecentFiles!=null)recentFiles.AddRange(previous.RecentFiles);
             }
             // Only try the packaged example when no saved profile was selected.
             // A missing personal INI must never silently switch the user's keys.
             bool example=lastIni==null;
-            string file=lastIni ?? Path.Combine(Path.GetDirectoryName(Path.GetFullPath(statePath)),"ini","연속키 예제.ini");
+            string file=lastIni ?? WindowSession.Example(statePath);
             if(example && !File.Exists(file))return;
             string action=example ? "예제 열기" : "설정 복원";
             try{
@@ -682,7 +688,8 @@ namespace KeyWindow
                 var bounds=WindowState==FormWindowState.Normal ? Bounds : RestoreBounds;
                 try {
                     new WindowSession{Position=bounds.Location,LastIni=lastIni,RecentFiles=recentFiles,AutoPark=autoPark.Checked,
-                        NativeMinimize=parkMode.SelectedIndex==1,Style=(AppStyle)style.SelectedIndex,ReturnKey=returnKey}.Save(statePath);
+                        NativeMinimize=parkMode.SelectedIndex==1,Style=(AppStyle)style.SelectedIndex,ReturnKey=returnKey,
+                        Hud=hudSettings}.Save(statePath);
                 }catch(Exception error){
                     activity.Write("오류","상태 저장 실패 · "+error.Message);
                     if(e.CloseReason==CloseReason.UserClosing)
@@ -698,6 +705,7 @@ namespace KeyWindow
             if(disposing){
                 Microsoft.Win32.SystemEvents.SessionSwitch-=SessionChanged;
                 CancelUpdateCheck();
+                CancelReturnCheck();
                 CloseUpdateResult();
                 if(Returning)FinishReturn("헬퍼 종료",false);
                 DisposeTray();
@@ -719,6 +727,7 @@ namespace KeyWindow
             if(IsDisposed || !IsHandleCreated)return;
             if(InvokeRequired){BeginInvoke(new Action(delegate{SessionChanged(sender,e);}));return;}
             activity.Write("세션 변경",e.Reason.ToString());
+            CancelReturnCheck();
             bool interrupted=Active && target!=null && !target.Demo;
             Stop("Windows 세션 변경으로 중지했습니다.");
             if(interrupted)NotifyProblem("입력 중지","Windows 세션이 변경되었습니다.");
@@ -1059,6 +1068,7 @@ namespace KeyWindow
         }
         void ResetBinding(string reason)
         {
+            CancelReturnCheck();
             RestoreGame("창 지정 해제");
             parkingError=null;
             keepVisible=false;
@@ -1222,7 +1232,7 @@ namespace KeyWindow
         }
         bool CanStart()
         {
-            if(busy || Returning || target==null)return false;
+            if(busy || Returning || scheduleEditor is HudSettingsDialog || target==null)return false;
             if(!valid)return RejectStart(invalid);
             string issue=!target.Valid ? "창 연결 또는 제목 변경" : target.Hidden ? "창 숨김" :
                 target.Minimized && !parking.Parked ? "실제 최소화" : target.Hung ? "응답 없음" : null;
@@ -1250,12 +1260,14 @@ namespace KeyWindow
             Func<bool> focus=null;
             if(display!=GameDisplay.Windowed)
                 focus=()=>bound.Foreground && !bound.Minimized && !bound.Hidden;
-            return new Engine(bound,profile,delegate(string detail,bool recovered){
+            var created=new Engine(bound,profile,delegate(string detail,bool recovered){
                 activity.Write("입력 복구",detail+" · "+TargetInfo());
                 if(recovered)RecordRecovery(detail);
                 else RecordInputError(detail);
             },focus){ReadAim=()=>aim,Area=new AimSession.GameArea(parking.SavedSize){Log=activity.Write},
                 LogRecoveryWait=detail=>activity.Write("입력 복구",detail+" · "+TargetInfo())};
+            if(bound.IsGame && !bound.Demo && hudSettings.Enabled)created.OpenHud=()=>OpenHud(bound.Window,bound.Pid);
+            return created;
         }
         string RunInfo()
         {
@@ -1327,9 +1339,10 @@ namespace KeyWindow
                 if(starting)engine=CreateEngine(display);
                 engine.Start(now,aim!=null && aim.Waiting);
                 if(starting)RunStarted(now);
-                paused=engine.FocusPaused || engine.WaitingForWindow;
+                paused=engine.FocusPaused || engine.WaitingForWindow || engine.HudBlock!=null;
                 activity.Write("시작",(fromKey ? KeyName(startKey) : "반복 시작 버튼")+" · "+RunInfo());
                 if(engine.FocusPaused)activity.Write("일시정지","게임 활성화 대기");
+                else if(engine.HudBlock!=null)activity.Write("일시정지",engine.HudBlock);
                 UpdateView();
                 return true;
             }catch(Exception e){Fail(e);UpdateView();return false;}
@@ -1466,10 +1479,17 @@ namespace KeyWindow
             activity.Write("중지",reason+(keep ? " · 창 지정 유지" : " · 대상 미지정"));
             SetNote("중지  ·  "+reason,true);
         }
-        void SetNote(string s,bool error)
+        void StopForDeath()
+        {
+            const string message="캐릭터 사망으로 중지했습니다.";
+            if(Stop(message,"화면 인식 · 캐릭터 사망"))SetNote(message,false,true);
+            NotifyProblem("캐릭터 사망","일반 동작과 연속 키를 중지했습니다.");
+        }
+        void SetNote(string s,bool error,bool showWhileIdle=false)
         {
             notice=s;
             noticeError=error;
+            showNotice=showWhileIdle;
             UpdateMeter();
         }
         void UpdateMeter()
@@ -1478,19 +1498,21 @@ namespace KeyWindow
                 (sampled ? previousForeground : target.Foreground) ? "활성" : "비활성";
             string label=target==null ? (gameFinder==null ? "‘게임 창 지정’ 또는 ‘테스트’를 선택하세요." : window.Text+" · 자동 연결 대기") : target.Name+" · "+mode;
             if(Returning)label+=" · 귀환 키 "+KeyName(returnKey);
+            else if(CheckingReturn)label="예약 귀환 · 마을 화면 확인 중";
             if(target!=null && target.Demo && savedGame!=null)label+=" · 게임 창 지정 유지";
             if(Active && engine.ForegroundOnly)
                 label+=" · "+DisplayName+(engine.FocusPaused ? " · 게임 복귀 대기" : " · 직접 플레이");
             if(Active && trayPaused)label+=" · 트레이에서 재개";
             else if(Active && engine.WaitingForWindow)label+=" · "+engine.WaitStatus;
+            else if(Active && !engine.FocusPaused && engine.HudStatus!=null)label=engine.HudStatus+" · "+label;
             if(Active && !engine.ForegroundOnly && aim!=null)label+=" · "+aim.Status;
             if(Active && target.IsGame && !engine.ForegroundOnly && aim==null && engine.UsesMouse)
                 label+=" · 백그라운드 클릭은 게임에서 시작 키로 좌표 지정";
             bool error=parkingError!=null || (!Active && noticeError);
             meter.SetTone(error ? Amber : Muted);
-            string text=parkingError ?? (error ? notice : label);
+            string text=parkingError ?? (error || (!Active && showNotice) ? notice : label);
             if(!error && Active && !engine.ForegroundOnly && aim!=null && TextRenderer.MeasureText(text,meter.Font).Width>meter.Width){
-                string phase=trayPaused ? "트레이에서 재개" : engine.WaitingForWindow ? engine.WaitStatus : mode;
+                string phase=trayPaused ? "트레이에서 재개" : engine.WaitingForWindow ? engine.WaitStatus : engine.HudBlock ?? mode;
                 text=phase+" · "+aim.Status;
             }
             meter.Text=text;
@@ -1514,6 +1536,9 @@ namespace KeyWindow
                 if(group!=autoPark.Parent && group!=style.Parent)group.Enabled=!running;
             editor.Enabled=!Returning;
             fresh.Enabled=load.Enabled=recent.Enabled=save.Enabled=saveAs.Enabled=demo.Enabled=!running && !Returning;
+            hudButton.Enabled=!running && !Returning && !CheckingReturn;
+            tip.SetToolTip(hudButton,hudButton.Enabled ? "화면 인식 설정 · "+(hudSettings.Enabled ? "사용 중" : "꺼짐") :
+                "실행 또는 귀환 확인이 끝난 뒤 설정할 수 있습니다.");
             if(running && recentMenu.Visible)recentMenu.Close();
             showingRestore=parking.Parked || (ready && target.Minimized);
             bool direct=running && engine.ForegroundOnly;
@@ -1541,6 +1566,7 @@ namespace KeyWindow
             long now=clock.ElapsedMilliseconds;
             if(trayMenu!=null && trayMenu.Visible && now>=nextMenuRefresh)RefreshTrayMenu(now);
             if(Returning){TickReturn(now);return;}
+            if(CheckingReturn)TickReturnCheck(now);
             if(target==null || parking.RecoveryPending)CheckGameConnection(now);
             if(busy || target==null){
                 if(!Active)CheckScheduledStop(now);
@@ -1680,16 +1706,26 @@ namespace KeyWindow
                 }
                 if(Active){
                     bool wasFocusPaused=engine.FocusPaused;
+                    string previousHud=engine.HudStatus;
                     bool restoring=engine.RestorePending;
                     int updates=aim==null ? 0 : aim.Updates;
                     string positionStatus=aim==null ? "" : aim.PositionStatus;
                     bool useAim=aim!=null && !parking.Parked && !engine.ForegroundOnly;
                     if(!trayPaused && useAim)aim.Tick(now,engine);
                     engine.Tick(now,pause,useAim && aim.Waiting,trayPaused);
-                    bool nextPause=trayPaused || pause || engine.FocusPaused || engine.WaitingForWindow;
+                    if(engine.HudRequest==HudAction.Stop){
+                        StopForDeath();
+                        return;
+                    }
+                    if(engine.HudRequest==HudAction.Pause && !trayPaused){
+                        activity.Write("화면 인식",engine.HudBlock+" · 자동 재개 꺼짐");
+                        ToggleTrayPause(now);
+                        return;
+                    }
+                    bool nextPause=trayPaused || pause || engine.FocusPaused || engine.WaitingForWindow || engine.HudBlock!=null;
                     bool pauseChanged=paused!=nextPause;
                     paused=nextPause;
-                    refresh|=waitingForWindow!=engine.WaitingForWindow || recovering!=engine.RecoveryPending ||
+                    refresh|=previousHud!=engine.HudStatus || waitingForWindow!=engine.WaitingForWindow || recovering!=engine.RecoveryPending ||
                         (aim!=null && positionStatus!=aim.PositionStatus);
                     if(restoring && Active && !engine.RestorePending){
                         string detail=engine.RestoreReason+" · "+(target.Foreground ? "게임 활성" : "비활성 입력용 활성 알림 전달");
@@ -1698,8 +1734,12 @@ namespace KeyWindow
                     }
                     if(pauseChanged)activity.Write(paused ? "일시정지" : "재개",
                         engine.WaitingForWindow ? engine.WaitStatus : engine.FocusPaused ? "게임 창 비활성" :
+                        engine.HudBlock!=null ? engine.HudBlock :
                         paused ? "잠시 멈춤 키" : recovering ? "자동 복구 완료" : waitingForWindow ? "활성 창 확인 완료" :
-                        wasFocusPaused ? "게임 창 복귀" : "일시정지 해제");
+                        wasFocusPaused ? "게임 창 복귀" : previousHud!=engine.HudStatus ?
+                        (engine.HudStatus==null ? "백그라운드 입력" : "사냥터 확인") : "일시정지 해제");
+                    else if(previousHud!=engine.HudStatus && engine.HudStatus!=null)
+                        activity.Write("화면 인식",engine.HudStatus);
                     if(aim!=null && aim.Updates!=updates){
                         activity.Write("조준",aim.Status+" · 창 위치 복원 완료");
                         QueueTaskbarRefresh();

@@ -6,7 +6,7 @@ namespace KeyWindow
     {
         internal Keys SelectedKey { get; private set; }
 
-        internal ReturnKeyDialog(Keys current)
+        internal ReturnKeyDialog(Keys current,bool verifyReturn=true)
         {
             Text="예약 중지 · 마을 귀환";
             ShowInTaskbar=false;
@@ -24,7 +24,8 @@ namespace KeyWindow
             var reset=ActionButton(this,"기본값 T",236,47,104,30,delegate{key.Value=Keys.T;});
             var hint=Caption(this,"",16,84,324,23,Muted,13);
             var action=Caption(this,"",16,109,324,23,Ink,13);
-            var warning=Caption(this,"실제 귀환 완료 여부는 확인할 수 없습니다.",16,132,324,23,Amber,13);
+            var warning=Caption(this,"화면 인식 설정 · 마을 도착 확인 "+(verifyReturn ? "켜짐" : "꺼짐"),
+                16,132,324,23,verifyReturn ? Muted : Amber,13);
 
             var ok=ActionButton(this,"확인",164,170,84,36,delegate{
                 if(send.Checked && !Profile.IsSupported(key.Value))return;

@@ -7,7 +7,7 @@
 *.ini
 *.ini.bak
 *.ini.*.bak
-!/ini/연속키 예제.ini
+!/ini/연속키예제.ini
 
 # 빌드 및 테스트 결과
 /build/

@@ -77,6 +77,8 @@ namespace KeyWindow
         static Engine Start(MainForm m,Game receiver,bool direct=false,bool sequence=false)
         {
             Get<Timer>(m,"timer").Stop();
+            // Isolate one-tap delivery. ReturnConfirmationTests exercise the default check.
+            m.hudSettings.VerifyReturn=false;
             var p=TestProfiles.WithRules();
             var seq=new KeySequence{Slot=1,Trigger=Keys.F5,Steps={new SequenceStep{Key=Keys.B,WaitMs=300}}};
             p.Sequences.Add(seq);
@@ -133,17 +135,23 @@ namespace KeyWindow
                 using(var m=new MainForm()){
                     g.ClientSize=new Size(1280,720);
                     Get<Timer>(m,"timer").Stop();
+                    m.hudSettings.VerifyReturn=false;
                     var p=Profile.Empty();
                     p.Rules.Add(new KeyRule{Key=Keys.RButton,Interval=500,PressMs=100});
                     m.Display(p,null);
                     var game=g.Bind();
+                    int hudOpens=0;
+                    m.OpenHud=delegate{
+                        hudOpens++;
+                        throw new InvalidOperationException("Background mouse input requested HUD capture");
+                    };
                     Set(m,"target",game);
                     var engine=(Engine)typeof(MainForm).GetMethod("CreateEngine",Private)
                         .Invoke(m,new object[]{GameDisplay.Windowed});
                     Set(m,"engine",engine);
                     engine.Start(0);
                     Application.DoEvents();
-                    Check(engine.Running && engine.Count==0 && g.Buttons.Count==0,
+                    Check(hudOpens==0 && engine.Running && engine.Count==0 && g.Buttons.Count==0,
                         "A background run without an aim waits instead of clicking an arbitrary point");
                     Set(m,"aim",AimSession.FromPoint(game,new Point(943,156),g.ClientSize));
                     engine.Tick(10,false);

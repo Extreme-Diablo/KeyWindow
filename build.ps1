@@ -13,7 +13,7 @@ if ($ProfilePath) { $ProfilePath = (Resolve-Path -LiteralPath $ProfilePath).Path
 
 # Only the inputs shipped in the application participate in version changes.
 function Get-AppFingerprint {
-    $hashes = foreach ($inputPath in ($sources + 'assets\KeyWindow.ico')) {
+    $hashes = foreach ($inputPath in ($sources + 'assets\KeyWindow.ico' + 'resources\HudTemplates.bin' + 'resources\HudScenes.bin')) {
         (Get-FileHash -LiteralPath $inputPath -Algorithm SHA256).Hash
     }
     $sha = [Security.Cryptography.SHA256]::Create()
@@ -33,8 +33,11 @@ $oldExe = Join-Path $stage 'previous.exe'
 Push-Location -LiteralPath $PSScriptRoot
 try {
     $sources = @('App.cs','Appearance.cs','Editor.cs','Engine.cs','Profile.cs','AimSession.cs','WindowSession.cs','ActivityLog.cs','Tray.cs','StopSchedule.cs','ParkingRecovery.cs','Diagnostics.cs','ScheduledReturn.cs','ReturnKeyDialog.cs','UpdateCheck.cs')
+    $sources += 'HudPolicy.cs','HudCapture.cs','HudDetector.cs','HudMonitor.cs'
+    $sources += 'HudSettings.cs','HudSettingsDialog.cs','HudPreview.cs','HudScene.cs'
     $options = @('/nologo','/codepage:65001','/warnaserror+','/optimize+','/reference:System.Net.Http.dll')
-    $icon = @('/win32icon:assets\KeyWindow.ico','/resource:assets\KeyWindow.ico,KeyWindow.ico')
+    $resources = @('/win32icon:assets\KeyWindow.ico','/resource:assets\KeyWindow.ico,KeyWindow.ico','/resource:resources\HudTemplates.bin,HudTemplates.bin')
+    $resources += '/resource:resources\HudScenes.bin,HudScenes.bin'
     $previous = [IO.File]::ReadAllText($versionPath)
     if ($previous -notmatch 'const string Number = "(\d+\.\d+\.\d+)";') { throw 'Missing version in Version.cs' }
     $number = $Matches[1]
@@ -55,7 +58,7 @@ try {
     }
     [void][IO.Directory]::CreateDirectory($stage)
     [IO.File]::WriteAllText($stagedVersion,$metadata)
-    & $compiler @options @icon /target:winexe "/out:$stagedExe" @sources $stagedVersion
+    & $compiler @options @resources /target:winexe "/out:$stagedExe" @sources $stagedVersion
     if ($LASTEXITCODE -ne 0) { throw 'Application build failed.' }
     $info = [Diagnostics.FileVersionInfo]::GetVersionInfo($stagedExe)
     if ($info.FileVersion -ne $number -or $info.ProductVersion -ne $number -or
@@ -63,8 +66,8 @@ try {
         throw 'The compiled version does not match Version.cs.'
     }
     if ($Test) {
-        foreach ($name in 'WindowTests','FormTests','CrossProcess','SequenceTests','SessionTests','StartupTests','ReceiverTests','AimScheduleTests','ActivityTests','ParkingTests','StopScheduleTests','TrayTests','RecoveryTests','DiagnosticsTests','ReturnKeyDialogTests','ScheduledReturnTests','UpdateTests') {
-            & $compiler @options @icon /target:exe "/out:tests\$name.exe" "/main:KeyWindow.$name" @sources $stagedVersion tests\TestProfiles.cs "tests\$name.cs"
+        foreach ($name in 'HudTests','HudSettingsTests','ReturnConfirmationTests','WindowTests','FormTests','CrossProcess','SequenceTests','SessionTests','StartupTests','ReceiverTests','AimScheduleTests','ActivityTests','ParkingTests','StopScheduleTests','TrayTests','RecoveryTests','DiagnosticsTests','ReturnKeyDialogTests','ScheduledReturnTests','UpdateTests') {
+            & $compiler @options @resources /target:exe "/out:tests\$name.exe" "/main:KeyWindow.$name" @sources $stagedVersion tests\TestProfiles.cs tests\TestHud.cs "tests\$name.cs"
             if ($LASTEXITCODE -ne 0) { throw "Test build failed for $name" }
             & ".\tests\$name.exe"
             if ($LASTEXITCODE -ne 0) { throw "Failed $name" }

@@ -3,7 +3,7 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $root = Split-Path -Parent $PSScriptRoot
-$files = @('README.md', 'CHANGELOG.md', 'ini/연속키 예제.ini')
+$files = @('README.md', 'CHANGELOG.md', 'ini/연속키예제.ini')
 git -C $root ls-files --error-unmatch -- @files | Out-Null
 if ($LASTEXITCODE -ne 0) { throw '배포 파일이 Git에 등록되어 있지 않습니다.' }
 

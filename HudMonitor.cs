@@ -1,0 +1,195 @@
+using System;
+using System.Diagnostics;
+using System.Threading;
+
+namespace KeyWindow
+{
+    internal enum HudAction { None, Pause, Stop }
+
+    // A frame must be recent even when its classification would allow a longer grace.
+    internal sealed class HudFeed
+    {
+        internal readonly int MaxAgeMs;
+        readonly HudSettings settings;
+        readonly HudPolicy policy=new HudPolicy();
+        long? stamp;
+        HudReading latest;
+        int consecutive;
+        bool passThrough;
+        internal HudAction Action { get; private set; }
+        internal bool? Center { get; private set; }
+        string reason="게임 화면 확인 중";
+
+        internal HudFeed(HudSettings settings)
+        {
+            this.settings=settings;
+            MaxAgeMs=Math.Max(1000,settings.IntervalMs*3);
+        }
+
+        internal void Reset(string message)
+        {
+            policy.Update(HudReading.NoHud,0);
+            stamp=null;
+            Center=null;
+            consecutive=0;
+            passThrough=false;
+            Action=HudAction.None;
+            reason=message;
+        }
+
+        internal void Publish(HudReading reading,long frameMs,bool center)
+        {
+            if(stamp.HasValue && frameMs<=stamp.Value)return;
+            bool? side=reading==HudReading.Field || reading==HudReading.Town || reading==HudReading.Empty ||
+                reading==HudReading.Mounted || reading==HudReading.Uncertain ? (bool?)center : null;
+            if(stamp.HasValue && (frameMs-stamp.Value>=MaxAgeMs ||
+                (side.HasValue && Center.HasValue && side!=Center)))Reset("게임 화면 확인 중");
+            CheckGrace(frameMs);
+            consecutive=stamp.HasValue && latest==reading ? Math.Min(consecutive+1,settings.Confirmations) : 1;
+            Center=side;
+            stamp=frameMs;
+            latest=reading;
+            // Stop and explicit-resume pauses are latched until the input loop
+            // consumes them and closes the monitor. Observation still gets raw samples.
+            if(Action!=HudAction.None)return;
+            bool pause=settings.Pauses(reading);
+            // Never delay a field reading. A transient negative may retain an existing
+            // permission, but it cannot grant permission at startup or after a stale feed.
+            if(pause && reading!=HudReading.Uncertain && consecutive<settings.Confirmations)return;
+            passThrough=!pause && reading!=HudReading.Field;
+            bool allow=policy.Update(reading,frameMs);
+            reason=reading==HudReading.Town ? "마을 · 사냥 대기" :
+                reading==HudReading.Uncertain || reading==HudReading.Field ? "사냥터 확인 대기" :
+                HudSettings.Describe(reading);
+            if(!allow && pause && reading!=HudReading.Uncertain){
+                if(reading==HudReading.Death && settings.StopOnDeath)Action=HudAction.Stop;
+                else if(!settings.AutoResume)Action=HudAction.Pause;
+            }
+        }
+
+        internal bool TryLatest(long nowMs,out HudReading reading,out long frameMs)
+        {
+            reading=latest;
+            frameMs=stamp.GetValueOrDefault();
+            return stamp.HasValue && frameMs-nowMs<=50 && nowMs-frameMs<MaxAgeMs;
+        }
+
+        void CheckGrace(long nowMs)
+        {
+            if(!settings.AutoResume && Action==HudAction.None && policy.GraceExpired(nowMs))
+                Action=HudAction.Pause;
+        }
+
+        internal string BlockReason(long nowMs)
+        {
+            if(!stamp.HasValue)return reason;
+            // DWM can timestamp the imminent presentation a few ms ahead of the poll.
+            if(stamp.Value-nowMs>50 || nowMs-stamp.Value>=MaxAgeMs)return "새 게임 화면 대기";
+            CheckGrace(nowMs);
+            if(Action!=HudAction.None)return reason;
+            return passThrough || policy.Allows(nowMs) ? null : reason;
+        }
+    }
+
+    internal interface IHudMonitor : IDisposable
+    {
+        string BlockReason(out bool? center);
+        HudAction Action { get; }
+        bool TryLatest(out HudReading reading,out long stamp);
+    }
+
+    // The MTA thread exclusively owns WGC and its mapped pixels. The input loop reads
+    // only the decision, never waiting for graphics operations or native shutdown.
+    internal sealed class HudMonitor : IHudMonitor
+    {
+        readonly HudFeed feed;
+        readonly int interval;
+        readonly IntPtr window;
+        readonly uint pid;
+        volatile bool stopped;
+
+        internal HudMonitor(IntPtr window,uint pid,HudSettings settings)
+        {
+            this.window=window;
+            this.pid=pid;
+            interval=settings.IntervalMs;
+            feed=new HudFeed(settings);
+            var worker=new Thread(Run){IsBackground=true,Name="KeyWindow HUD"};
+            worker.SetApartmentState(ApartmentState.MTA);
+            worker.Start();
+        }
+
+        static long Now { get { return (long)(Stopwatch.GetTimestamp()*(1000.0/Stopwatch.Frequency)); } }
+
+        public HudAction Action { get; private set; }
+
+        public bool TryLatest(out HudReading reading,out long stamp)
+        {
+            lock(feed)return feed.TryLatest(Now,out reading,out stamp);
+        }
+
+        public string BlockReason(out bool? detectedCenter)
+        {
+            lock(feed){
+                long now=Now;
+                HudReading reading;
+                long stamp;
+                string reason=feed.BlockReason(now);
+                Action=feed.TryLatest(now,out reading,out stamp) ? feed.Action : HudAction.None;
+                detectedCenter=feed.Center;
+                return reason;
+            }
+        }
+
+        bool Wait(int ms)
+        {
+            lock(feed){
+                if(!stopped)Monitor.Wait(feed,ms);
+                return !stopped;
+            }
+        }
+
+        void Run()
+        {
+            HudDetector detector=null;
+            HudScene scenes=null;
+            while(!stopped){
+                try{
+                    if(detector==null)detector=new HudDetector();
+                    if(scenes==null)scenes=new HudScene();
+                    if(stopped)return;
+                    using(var capture=new HudCapture(window,pid,interval)){
+                        long last=Now-1;
+                        while(!stopped){
+                            IntPtr pixels;
+                            int stride,width,height;
+                            long stamp;
+                            if(capture.TryRead(out pixels,out stride,out width,out height,out stamp) &&
+                                stamp>last && Now-stamp<feed.MaxAgeMs){
+                                bool detectedCenter;
+                                HudReading reading=detector.Read(pixels,stride,width,height,out detectedCenter);
+                                reading=scenes.Refine(reading,pixels,stride,width,height);
+                                lock(feed)feed.Publish(reading,stamp,detectedCenter);
+                                last=stamp;
+                            }
+                            if(Now-last>=2*feed.MaxAgeMs)break;
+                            if(!Wait(interval))return;
+                        }
+                        lock(feed)feed.Reset("새 게임 화면 대기");
+                    }
+                }catch(Exception e){
+                    lock(feed)feed.Reset("화면 캡처 재시도 · 0x"+e.HResult.ToString("X8"));
+                    if(!Wait(2000))return;
+                }
+            }
+        }
+
+        public void Dispose()
+        {
+            lock(feed){
+                stopped=true;
+                Monitor.Pulse(feed);
+            }
+        }
+    }
+}

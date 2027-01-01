@@ -18,6 +18,7 @@ namespace KeyWindow
         const string NativeMinimizeFlag="NativeMinimize=1";
         const string RecentPrefix="Recent=";
         const string ReturnPrefix="ReturnKey=";
+        const string HudPrefix="Hud=";
         internal const int RecentLimit=8;
         // null is a pre-history session. An empty list was explicitly cleared.
         internal List<string> RecentFiles;
@@ -27,11 +28,27 @@ namespace KeyWindow
         internal bool NativeMinimize;
         internal AppStyle Style;
         internal Keys ReturnKey=Keys.T;
+        internal HudSettings Hud=new HudSettings();
         static readonly CultureInfo Invariant=CultureInfo.InvariantCulture;
 
         static string StateDirectory(string file)
         {
             return Path.GetDirectoryName(Path.GetFullPath(file));
+        }
+
+        internal static string Example(string file)
+        {
+            return Path.Combine(StateDirectory(file),"ini","연속키예제.ini");
+        }
+
+        static string ReadIni(string file,string stored)
+        {
+            string path=ResolveIni(file,stored);
+            // Preserve edited copies and same-named profiles in other directories.
+            if(path==null || !string.Equals(path,Path.Combine(StateDirectory(file),"ini","연속키 예제.ini"),
+                StringComparison.OrdinalIgnoreCase) || File.Exists(path))return path;
+            string current=Example(file);
+            return File.Exists(current) ? current : path;
         }
 
         // The editor always uses a full path. A shortcut's working directory
@@ -77,17 +94,21 @@ namespace KeyWindow
             if(new FileInfo(file).Length>64*1024)throw new InvalidDataException();
             var lines=File.ReadAllLines(file,new UTF8Encoding(false,true));
             int x,y;
-            if(lines.Length<4 || lines.Length>8+RecentLimit || lines[0]!=Header ||
+            if(lines.Length<4 || lines.Length>9+RecentLimit || lines[0]!=Header ||
                 !int.TryParse(lines[1],NumberStyles.Integer,Invariant,out x) ||
                 !int.TryParse(lines[2],NumberStyles.Integer,Invariant,out y) ||
                 Math.Abs((long)x)>10000000 || Math.Abs((long)y)>10000000)
                 throw new InvalidDataException();
-            var session=new WindowSession{ Position=new Point(x,y), LastIni=ResolveIni(file,lines[3]) };
-            bool hasStyle=false,hasReturn=false;
+            var session=new WindowSession{ Position=new Point(x,y), LastIni=ReadIni(file,lines[3]) };
+            bool hasStyle=false,hasReturn=false,hasHud=false;
             for(int i=4;i<lines.Length;i++)
             {
                 if(lines[i]==AutoParkFlag && !session.AutoPark)session.AutoPark=true;
                 else if(lines[i]==NativeMinimizeFlag && !session.NativeMinimize)session.NativeMinimize=true;
+                else if(!hasHud && lines[i].StartsWith(HudPrefix,StringComparison.Ordinal)){
+                    hasHud=true;
+                    session.Hud=HudSettings.Parse(lines[i].Substring(HudPrefix.Length));
+                }
                 else if(!hasReturn && lines[i].StartsWith(ReturnPrefix,StringComparison.Ordinal))
                 {
                     hasReturn=true;
@@ -100,7 +121,7 @@ namespace KeyWindow
                 }
                 else if(lines[i].StartsWith(RecentPrefix,StringComparison.Ordinal))
                 {
-                    string item=ResolveIni(file,lines[i].Substring(RecentPrefix.Length));
+                    string item=ReadIni(file,lines[i].Substring(RecentPrefix.Length));
                     if(session.RecentFiles==null)session.RecentFiles=new List<string>();
                     else if(item==null || session.RecentFiles.Count==0 || session.RecentFiles.Count>=RecentLimit)
                         throw new InvalidDataException();
@@ -139,6 +160,7 @@ namespace KeyWindow
                 if(NativeMinimize)lines.Add(NativeMinimizeFlag);
                 if(Style!=AppStyle.System)lines.Add("Style="+Style);
                 if(ReturnKey!=Keys.T)lines.Add(ReturnPrefix+(ReturnKey==Keys.None ? "Off" : Profile.KeyCode(ReturnKey)));
+                if(Hud.Serialize()!=new HudSettings().Serialize())lines.Add(HudPrefix+Hud.Serialize());
                 if(RecentFiles!=null){
                     if(RecentFiles.Count==0)lines.Add(RecentPrefix);
                     foreach(string recent in RecentFiles)lines.Add(RecentPrefix+StoredIni(file,recent));
