@@ -24,11 +24,20 @@ namespace KeyWindow
             Check(policy.Update(HudReading.Field,3000) && policy.Update(HudReading.Uncertain,3400) &&
                 policy.Update(HudReading.Field,5300) && policy.Update(HudReading.Uncertain,5700) &&
                 policy.Allows(7699) && !policy.Allows(7700),"A new colored frame clears the old deadline");
+            var bar=new HudPolicy();
+            Check(!bar.Update(HudReading.BarMissing,0) && bar.Update(HudReading.Field,100) &&
+                bar.Update(HudReading.BarMissing,400) && bar.Update(HudReading.Uncertain,1300) &&
+                bar.Update(HudReading.BarMissing,2399) && !bar.Update(HudReading.BarMissing,2400) &&
+                !bar.Update(HudReading.Uncertain,2401),"A missing bar only retains a field grant and shares the uncertainty deadline");
+            Check(bar.Update(HudReading.Field,2500) && bar.Update(HudReading.Uncertain,2800) &&
+                bar.Update(HudReading.BarMissing,4700) && !bar.Allows(4800),
+                "A missing bar cannot extend a deadline that started with unclear colors");
             foreach(var state in new[]{HudReading.Mounted,HudReading.Town,HudReading.NoHud,
-                                       HudReading.BarMissing,HudReading.Empty}){
+                                       HudReading.Empty,HudReading.Menu,HudReading.Inventory,HudReading.Death}){
                 policy.Update(HudReading.Field,8000);
-                policy.Update(HudReading.Uncertain,8100);
-                Check(!policy.Update(state,8200) && !policy.Update(HudReading.Uncertain,8300),
+                policy.Update(HudReading.BarMissing,8100);
+                Check(!policy.Update(state,8200) && !policy.Update(HudReading.Uncertain,8300) &&
+                    !policy.Update(HudReading.BarMissing,8400),
                     state+" cancels grace immediately");
             }
         }
@@ -58,6 +67,16 @@ namespace KeyWindow
             feed.Reset("retry");
             feed.Publish(HudReading.Uncertain,4200,false);
             Check(feed.BlockReason(4200)!=null,"Restarted capture cannot inherit field permission");
+            feed.Publish(HudReading.Field,4300,false);
+            feed.Publish(HudReading.BarMissing,4600,false);
+            Check(feed.BlockReason(5599)==null && feed.BlockReason(5600)!=null,
+                "A frozen capture expires before the missing bar grace");
+            feed.Publish(HudReading.BarMissing,5600,false);
+            Check(feed.BlockReason(5600)!=null,"An old missing bar cannot grant permission after a capture gap");
+            feed.Publish(HudReading.Field,5900,false);
+            feed.Publish(HudReading.BarMissing,6200,false);
+            feed.Publish(HudReading.Uncertain,6500,true);
+            Check(feed.BlockReason(6500)!=null,"A missing stripe cannot carry permission into a different layout");
         }
 
         static void Detector()
@@ -102,16 +121,71 @@ namespace KeyWindow
                 }
         }
 
-        static void DrawRegion(Bitmap strip,Size size,bool center,int x,int y,Color[] pattern,int width)
+        static void DrawRegion(Bitmap strip,Size size,bool center,int x,double y,Color[] pattern,int width)
         {
             double scale=size.Height/720.0, left=center ? size.Width*.5-640*scale : 0;
             for(int row=0;row<strip.Height;row++){
-                int j=(int)Math.Floor((size.Height-strip.Height+row+.5)/scale)-y;
+                int j=(int)Math.Floor((size.Height-strip.Height+row+.5)/scale-y);
                 if(j<0 || j>=pattern.Length/width)continue;
                 for(int col=0;col<strip.Width;col++){
                     int i=(int)Math.Floor((col+.5-left)/scale)-x;
                     if(i>=0 && i<width)strip.SetPixel(col,row,pattern[j*width+i]);
                 }
+            }
+        }
+
+        static void EffectMessages(HudDetector detector,Bitmap strip,Size size,bool center,Color[] stripe)
+        {
+            int x=center ? 522 : 241, top=center ? 639 : 640;
+            const int width=HudDetector.BarEndWidth;
+            var start=new Color[width*HudDetector.BarEndHeight];
+            var end=new Color[start.Length];
+            for(int j=0;j<HudDetector.BarEndHeight;j++){
+                Array.Copy(stripe,239*j,start,width*j,width);
+                Array.Copy(stripe,239*(j+1)-width,end,width*j,width);
+            }
+            // Only the upper ends are visible. The stripe center is covered,
+            // and the lower rows cannot provide any evidence.
+            foreach(string pattern in new[]{"both","gray","left","right","split","half"}){
+                bool half=pattern=="half";
+                if(half && (!center || size.Height<=720))continue;
+                double y=top-(half ? 1.5 : 0);
+                using(var g=Graphics.FromImage(strip))g.Clear(Color.Gray);
+                if(pattern!="right")DrawRegion(strip,size,center,x,y,start,width);
+                if(pattern!="left")DrawRegion(strip,size,center,x+239-width,y+(pattern=="split"?2:0),end,width);
+                if(half){
+                    // A thin shadow crosses the scaled stripe. Neither integer
+                    // position reproduces the two ends at the same height.
+                    int row=strip.Height-size.Height+(int)Math.Floor((y+3)*size.Height/720.0);
+                    using(var g=Graphics.FromImage(strip))g.DrawLine(Pens.DimGray,0,row,strip.Width-1,row);
+                }
+                if(pattern!="gray"){
+                    var skill=new Color[28*28];
+                    for(int i=0;i<skill.Length;i++)skill[i]=Color.OrangeRed;
+                    DrawRegion(strip,size,center,x+42*4-1,top+16,skill,28);
+                }
+                var pixels=strip.LockBits(new Rectangle(Point.Empty,strip.Size),ImageLockMode.ReadOnly,
+                    PixelFormat.Format32bppArgb);
+                try{
+                    bool detected;
+                    var reading=detector.ReadStrip(pixels.Scan0,pixels.Stride,strip.Width,strip.Height,out detected,
+                        size.Width,size.Height);
+                    bool both=pattern=="both" || pattern=="gray" || half;
+                    var expected=!both ? HudReading.BarMissing : pattern=="gray" ? HudReading.Town : HudReading.Field;
+                    Check(reading==expected && detector.UsedBarEnds==both && detector.RecoveredBar==both &&
+                        (!both || detected==center),"Covered stripe "+pattern+" center="+center+" "+size+" got "+reading);
+                    if(half)Check(detector.BarOffsetY==-1.5,"Covered center stripe preserves the half-row offset "+detector.BarOffsetY);
+                    if(pattern=="both" || half){
+                        // Start under continuous text with no previous field permission.
+                        var feed=new HudFeed(new HudSettings());
+                        for(int t=0;t<60000;t+=300){
+                            feed.Publish(reading,t,detected);
+                            if(feed.BlockReason(t)!=null)throw new Exception("Covered field interrupted at "+t);
+                        }
+                        Check(feed.Recent(59700)[4].Reading==HudReading.Field,
+                            "Sustained effect messages keep field permission for a full minute, center="+center+" "+size);
+                    }
+                }finally{strip.UnlockBits(pixels);}
             }
         }
 
@@ -134,6 +208,7 @@ namespace KeyWindow
                 }
                 foreach(var size in new[]{new Size(1280,720),new Size(1902,973)})
                 using(var strip=new Bitmap(size.Width,150)){
+                    EffectMessages(detector,strip,size,center,stripe);
                     double scale=size.Height/720.0;
                     double left=center ? size.Width*.5-640*scale : 0;
                     int sx=center ? 535 : 254, sy=center ? 669 : 670;
@@ -248,6 +323,53 @@ namespace KeyWindow
                         }
                     }finally{image.UnlockBits(pixels);}
                 }
+                // Only the lower key shape survives the bright tab animation.
+                using(var g=Graphics.FromImage(image))g.FillRectangle(Brushes.White,1226,450,24,12);
+                foreach(bool hasClose in new[]{true,false}){
+                    if(!hasClose)using(var g=Graphics.FromImage(image))g.FillRectangle(Brushes.Black,1253,38,24,24);
+                    var pixels=image.LockBits(new Rectangle(Point.Empty,image.Size),ImageLockMode.ReadOnly,
+                        PixelFormat.Format32bppArgb);
+                    try{
+                        foreach(var raw in new[]{HudReading.Town,HudReading.Field,HudReading.NoHud,HudReading.Mounted}){
+                            var actual=scenes.Refine(raw,pixels.Scan0,pixels.Stride,image.Width,image.Height);
+                            bool panel=hasClose && raw!=HudReading.Mounted;
+                            Check(actual==(panel ? HudReading.Inventory : raw) &&
+                                (panel ? scenes.MatchedRegions[1]==new Rectangle(1226,462,24,12) : scenes.MatchedRegions==null),
+                                raw+" glowing keys tab requires the close button, present="+hasClose);
+                        }
+                    }finally{image.UnlockBits(pixels);}
+                }
+            }
+        }
+
+        static void MissingBarInput()
+        {
+            using(var receiver=new ReceiverForm()){
+                var feed=new HudFeed(new HudSettings());
+                var source=new TestHud();
+                var engine=new Engine(Target.ForTest(receiver.Handle),TestProfiles.WithRules(),null,()=>true);
+                engine.OpenHud=()=>source;
+                feed.Publish(HudReading.Field,0,false);
+                source.Block=feed.BlockReason(0);
+                engine.Start(0);
+                try{
+                    // A brief loss, a field frame, then a longer loss starting at 2100 ms.
+                    for(int t=10;t<=4100;t+=10){
+                        if(t%300==0)feed.Publish(t==1800 ? HudReading.Field : HudReading.BarMissing,t,false);
+                        source.Block=feed.BlockReason(t);
+                        engine.Tick(t,false);
+                        if(t<4100 && (!engine.FourHeld || engine.FourCount!=1))
+                            throw new Exception("Interrupted hold during missing stripe at "+t);
+                        if(t==1500)Check(engine.PressCount(Keys.D1)>1 && engine.HudBlock==null,
+                            "Repeated skills continue during a short bar loss after three missing readings");
+                    }
+                    Check(!engine.FourHeld && engine.HudBlock==HudSettings.Describe(HudReading.BarMissing),
+                        "The held skill releases exactly two seconds after the second bar loss");
+                    feed.Publish(HudReading.Field,4200,false);
+                    source.Block=feed.BlockReason(4200);
+                    engine.Tick(4200,false);
+                    Check(engine.FourHeld && engine.FourCount==2,"A field frame resumes the held skill after expiry");
+                }finally{engine.Stop();}
             }
         }
 
@@ -328,6 +450,7 @@ namespace KeyWindow
                 ShiftedHud();
                 MountPriority();
                 PanelPriority();
+                MissingBarInput();
                 Input();
                 return 0;
             }catch(Exception e){Console.Error.WriteLine("FAIL "+e);return 1;}

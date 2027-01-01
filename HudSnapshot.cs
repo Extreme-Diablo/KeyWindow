@@ -19,10 +19,11 @@ namespace KeyWindow
         internal int[] Pixels;
         internal int Width, Height;
         internal HudHistory.Frame[] History;
-        internal int PreviewMs, FrameNumber, BarOffsetY;
+        internal int PreviewMs, FrameNumber;
+        internal double BarOffsetY;
         internal InputState InputStatus;
         internal HudSettings Settings;
-        internal bool Overlay;
+        internal bool Overlay, UsedBarEnds;
 
         internal sealed class InputState
         {
@@ -60,7 +61,8 @@ namespace KeyWindow
             var fields = new Dictionary<string, object> {
                 { "schema", 2 }, { "version", BuildVersion.Number },
                 { "result", new { final = current.Reading.ToString(), hud = current.Hud.ToString(),
-                    layout = current.Layout, consecutive = current.Consecutive, barOffsetY = BarOffsetY } },
+                    layout = current.Layout, consecutive = current.Consecutive, barOffsetY = BarOffsetY,
+                    usedBarEnds = UsedBarEnds } },
                 { "history", DescribeHistory(History, current.Stamp) },
                 { "frame", new {
                     capturedAt = Captured.ToString(time, CultureInfo.InvariantCulture),
@@ -75,6 +77,7 @@ namespace KeyWindow
                     stopOnDeath = s.StopOnDeath, verifyReturn = s.VerifyReturn
                 } },
                 { "columns", new {
+                    barEnds = new[] { "left", "right", "dy" },
                     peak = new[] { "score", "dx", "dy" }, cooldown = new[] { "score", "dx", "dy", "pattern" },
                     scene = new[] { "score", "state", "x", "y", "width", "height" }, slotPixels = 784
                 } }

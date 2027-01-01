@@ -147,7 +147,7 @@ namespace KeyWindow
             var known = new Pass("known");
             var auto = new Pass("auto ");
             string series = null;
-            int frames = 0, cropped = 0, index = 0;
+            int frames = 0, cropped = 0, index = 0, graceFrames = 0;
             long previous = -1;
             using (var input = File.OpenText(Path.Combine(run.FullName, table)))
             {
@@ -186,6 +186,17 @@ namespace KeyWindow
                     HudReading expected = Expected(reference, row["reason"]);
                     bool expectedAllowed = (timed ? Expected(row["keep_2000"], row["reason"]) : expected)
                         == HudReading.Field;
+                    // The archived keep_2000 column covers unclear colors only.
+                    // After B0216 (Field), B0217 is the first missing stripe at
+                    // 27348 ms. B0222 at 29364 ms must already be blocked.
+                    if (timed && series == "max" && now >= 27348 && now < 29348)
+                    {
+                        if (expected != HudReading.BarMissing || expectedAllowed ||
+                            row["id"] != "B" + (217 + graceFrames).ToString("D4", CultureInfo.InvariantCulture))
+                            throw new InvalidDataException("Unexpected missing-bar baseline " + row["id"]);
+                        expectedAllowed = true;
+                        graceFrames++;
+                    }
                     // The original one-color study did not recognize this mounting
                     // frame. Both mount controls precede the horse badge in B0605.
                     if (row["sha256"] == "7fec80da63321ca5bfcbc54e10d64be30bca08c1e4e7d80c98993ff5c7982965")
@@ -202,6 +213,7 @@ namespace KeyWindow
                     frames++;
                 }
             }
+            if (!auxiliary && graceFrames != 5) throw new InvalidDataException("Incomplete missing-bar interval");
             if (frames != (auxiliary ? 71 : 3211) || cropped != (auxiliary ? 0 : 1284))
                 throw new InvalidDataException("Incomplete " + table);
             int differences = known.Report() + auto.Report();

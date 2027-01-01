@@ -94,12 +94,12 @@ namespace KeyWindow
                 var captured = DateTimeOffset.Now.AddMilliseconds(stamp - Now);
                 bool center;
                 var hud = detector.Read(pixels, stride, width, height, out center);
-                Reading = scenes.Refine(hud, pixels, stride, width, height, detector.BarOffsetY != 0);
+                Reading = scenes.Refine(hud, pixels, stride, width, height, detector.RecoveredBar);
                 Scene = scenes.MatchedRegions;
                 Diagrams = hud == HudReading.NoHud || hud == HudReading.BarMissing ?
                     new[] { new Diagram(false, width, height, pixels, stride),
                             new Diagram(true, width, height, pixels, stride) } :
-                    new[] { new Diagram(center, width, height, pixels, stride, detector.BarOffsetY) };
+                    new[] { new Diagram(center, width, height, pixels, stride, detector.BarOffsetY, detector.UsedBarEnds) };
 
                 // The next TryRead unmaps this texture. Preserve exactly the
                 // displayed pixels, excluding row padding and preview markings.
@@ -114,7 +114,8 @@ namespace KeyWindow
                 var history = source == null ? new HudHistory(int.MaxValue) : source.History;
                 history.Record(stamp, hud, Reading, Diagrams.Length == 2 ? (bool?)null : center);
                 Snapshot = new HudSnapshot { Pixels = data, Width = width, Height = height,
-                    Captured = captured, History = history.Copy(), BarOffsetY = detector.BarOffsetY };
+                    Captured = captured, History = history.Copy(), BarOffsetY = detector.BarOffsetY,
+                    UsedBarEnds = detector.UsedBarEnds };
 
                 double zoom = Math.Min(1, Math.Min(736.0 / width, 414.0 / height));
                 Image = new Bitmap(Math.Max(1, (int)Math.Round(width * zoom)),
@@ -326,13 +327,16 @@ namespace KeyWindow
         {
             internal readonly bool Center;
             internal readonly Rectangle Client;
+            internal readonly bool UsedBarEnds;
             internal readonly Rectangle[] Marks = new Rectangle[11];
             internal readonly Rectangle[] Crops = new Rectangle[4];
             internal readonly int[][] Data = new int[4][];
 
-            internal Diagram(bool center, int width, int height, IntPtr pixels, int stride, int barOffsetY = 0)
+            internal Diagram(bool center, int width, int height, IntPtr pixels, int stride,
+                double barOffsetY = 0, bool usedBarEnds = false)
             {
                 Center = center;
+                UsedBarEnds = usedBarEnds;
                 Client = new Rectangle(0, 0, width, height);
                 double active = Math.Min(height, width / 1.6), scale = active / 720;
                 double inset = Math.Max(0, (width - 3 * active) / 2), top = (height - active) / 2;
@@ -344,14 +348,15 @@ namespace KeyWindow
                 Marks[2] = center ? new Rectangle(415, 647, 42, 26) : new Rectangle(68, 652, 50, 28);
                 int below = HudDetector.MountRadius(scale), above = below + (center ? 0 : 1);
                 Marks[3] = new Rectangle(x - 15, HudDetector.MountTop(center) - above, 20, 20 + above + below);
-                Marks[4] = new Rectangle(x - 13, y - 30 + barOffsetY, 239, 10);
+                Marks[4] = new Rectangle(x - 13, y - 30, 239, 10);
                 for (int i = 0; i < 6; i++) Marks[i + 5] = new Rectangle(x + 42 * i - 14, y - 14, 28, 28);
                 for (int i = 0; i < Marks.Length; i++)
                 {
                     Rectangle m = Marks[i];
                     double anchor = i == 0 ? width - inset - 1280 * scale : left;
+                    double row = m.Y + (i == 4 ? barOffsetY : 0);
                     Marks[i] = Rectangle.Round(new RectangleF((float)(anchor + m.X * scale),
-                        (float)(top + m.Y * scale), (float)(m.Width * scale), (float)(m.Height * scale)));
+                        (float)(top + row * scale), (float)(m.Width * scale), (float)(m.Height * scale)));
                 }
                 for (int i = 0; i < Crops.Length; i++)
                 {
@@ -670,7 +675,16 @@ namespace KeyWindow
                     var box = diagram.Marks[i];
                     float x = target.X + (box.X - source.X) * scale, y = target.Y + (box.Y - source.Y) * scale;
                     using (var pen = new Pen(MarkColor(i), 1.5f))
-                        g.DrawRectangle(pen, x, y, box.Width * scale, box.Height * scale);
+                    {
+                        if (i == 4 && diagram.UsedBarEnds)
+                        {
+                            float w = box.Width * scale * HudDetector.BarEndWidth / 239;
+                            float h = box.Height * scale * HudDetector.BarEndHeight / 10;
+                            g.DrawRectangle(pen, x, y, w, h);
+                            g.DrawRectangle(pen, x + box.Width * scale - w, y, w, h);
+                        }
+                        else g.DrawRectangle(pen, x, y, box.Width * scale, box.Height * scale);
+                    }
                     if (part == 3 && i >= 5 && diagram.Data[part] == null)
                         TextRenderer.DrawText(g, (i - 4).ToString(), Font, Rectangle.Round(
                             new RectangleF(x, y, box.Width * scale, box.Height * scale)), Color.White,

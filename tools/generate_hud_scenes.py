@@ -55,6 +55,22 @@ TRADE_HASHES = {
     "screen-20270102-032102-924.png": "e8a38b4ab5aa3ab57bb66e14701a26a3e02201648167f862e6e409b769d8beab",
 }
 
+GLOW_TRADE_DIR = "trade148-20270102-060247-202"
+GLOW_TRADE_HASHES = {
+    "screen-20270102-060247-451.png": "ed223540da2558d9e425f0689b35bfe6ec60b3fd72dd1885a307a26fd9be6722",
+    "screen-20270102-060255-652.png": "e156e8dd7e236a3794035e96014c32d335bcca6f3023b4dfa2452f65686aa57c",
+    "screen-20270102-060256-208.png": "d02be3b856c4ea6354a42b39f46b5cdc725fdfce7a73b534270edcf5aab6369f",
+    "screen-20270102-060256-957.png": "31b0e2905fe8fb5dfe429eed7179753282c535ecb616373a033b4be0fd0c9bcc",
+}
+
+PLAIN_TRADE_DIR = "trade-ok148-20270102-060641-262"
+PLAIN_TRADE_HASHES = {
+    "screen-20270102-060641-537.png": "28b12168398e4b7d9faa70c04c0e9fc655d0d9b47d74d6ecb55df884f09a0162",
+    "screen-20270102-060642-066.png": "dce1e1c2f4ee914b775f78e719e3aeb08565fe587e7da4891af7bde1e380a1e2",
+    "screen-20270102-060642-609.png": "f426bcafd7f9e3eba63201b1171e81aea983ba69322dbf355911c0b8db2fbf05",
+    "screen-20270102-060643-123.png": "673dd860057283b166243914e89867311bdf3b491939ab73b96a885e2dea6414",
+}
+
 # Two independent static features per scene. All samples use 720-unit geometry.
 FEATURES = (
     ("F002", 622, 55, 36, 44),     # Death emblem
@@ -122,7 +138,7 @@ class SceneReplay
                 int s = frame.Stride, w = image.Width, h = image.Height;
                 bool center;
                 var reading = hud.Read(p, s, w, h, out center);
-                var refined = scene.Refine(reading, p, s, w, h, hud.BarOffsetY != 0);
+                var refined = scene.Refine(reading, p, s, w, h, hud.RecoveredBar);
                 var forced = scene.Refine(HudReading.NoHud, p, s, w, h);
                 var missing = scene.Refine(HudReading.BarMissing, p, s, w, h);
                 Console.WriteLine("{0} {1} {2} {3} {4}", reading, refined, forced, missing, center ? "C" : "L");
@@ -152,7 +168,9 @@ def verify(archive, full):
     for folder, hashes, group in ((PANEL_DIR, PANEL_HASHES, "inventory"),
                                   (MOUNT_DIR, MOUNT_HASHES, "center_mount"),
                                   (LEFT_MOUNT_DIR, LEFT_MOUNT_HASHES, "left_mount"),
-                                  (TRADE_DIR, TRADE_HASHES, "trade_over_town")):
+                                  (TRADE_DIR, TRADE_HASHES, "trade_over_town"),
+                                  (GLOW_TRADE_DIR, GLOW_TRADE_HASHES, "trade_over_town"),
+                                  (PLAIN_TRADE_DIR, PLAIN_TRADE_HASHES, "inventory")):
         if (archive / folder).is_dir():
             extra.extend({"file": f"{folder}/{name}", "sha256": digest, "group": group}
                          for name, digest in hashes.items())

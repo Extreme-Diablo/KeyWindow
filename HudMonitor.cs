@@ -83,7 +83,7 @@ namespace KeyWindow
 
         void ResetDecision(string message)
         {
-            policy.Update(HudReading.NoHud,0);
+            policy.Reset();
             stamp=null;
             Center=null;
             consecutive=0;
@@ -101,7 +101,10 @@ namespace KeyWindow
                 (side.HasValue && Center.HasValue && side!=Center)))ResetDecision("게임 화면 확인 중");
             CheckGrace(frameMs);
             consecutive=stamp.HasValue && latest==reading ? Math.Min(consecutive+1,settings.Confirmations) : 1;
-            Center=side;
+            // Start the clock at the first missing stripe, before confirmation.
+            // Retain the last known layout for invalidating grace on a HUD switch.
+            bool missingInField=reading==HudReading.BarMissing && settings.PauseMissing && policy.Allows(frameMs);
+            if(!missingInField)Center=side;
             stamp=frameMs;
             latest=reading;
             var raw=hud ?? reading;
@@ -113,9 +116,11 @@ namespace KeyWindow
             bool pause=settings.Pauses(reading);
             // Never delay a field reading. A transient negative may retain an existing
             // permission, but it cannot grant permission at startup or after a stale feed.
-            if(pause && reading!=HudReading.Uncertain && consecutive<settings.Confirmations)return;
+            if(pause && !missingInField && reading!=HudReading.Uncertain && consecutive<settings.Confirmations)return;
             passThrough=!pause && reading!=HudReading.Field;
-            bool allow=policy.Update(reading,frameMs);
+            // An unchecked pause option bypasses the gate without arming a timer.
+            if(passThrough)policy.Reset();
+            bool allow=passThrough || policy.Update(reading,frameMs);
             reason=reading==HudReading.Town ? "마을 · 사냥 대기" :
                 reading==HudReading.Uncertain || reading==HudReading.Field ? "사냥터 확인 대기" :
                 HudSettings.Describe(reading);
@@ -251,7 +256,7 @@ namespace KeyWindow
                                 stamp>last && Now-stamp<feed.MaxAgeMs){
                                 bool detectedCenter;
                                 HudReading hud=detector.Read(pixels,stride,width,height,out detectedCenter);
-                                HudReading reading=scenes.Refine(hud,pixels,stride,width,height,detector.BarOffsetY!=0);
+                                HudReading reading=scenes.Refine(hud,pixels,stride,width,height,detector.RecoveredBar);
                                 lock(feed)feed.Publish(reading,stamp,detectedCenter,hud);
                                 last=stamp;
                             }

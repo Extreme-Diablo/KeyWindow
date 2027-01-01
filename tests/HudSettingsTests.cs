@@ -263,6 +263,7 @@ namespace KeyWindow
             var input=(Dictionary<string,object>)doc["input"];
             Check((int)doc["schema"]==2 && (string)doc["version"]==BuildVersion.Number &&
                 (string)result["final"]=="NoHud" && (string)result["hud"]=="NoHud" && result["layout"]==null &&
+                !(bool)result["usedBarEnds"] &&
                 (int)frame["width"]==1280 && (int)frame["height"]==720 && (int)frame["index"]==7 &&
                 (bool)frame["overlay"] && (int)frame["previewMs"]==300 && (int)settings["intervalMs"]==500 &&
                 (string)input["status"]==FirstStatus && (string)input["autoReading"]=="Town" && (bool)input["paused"],
@@ -282,13 +283,16 @@ namespace KeyWindow
                 var layout=(Dictionary<string,object>)doc[side];
                 var colors=(System.Collections.IList)layout["colorPixels"];
                 var cooldown=(System.Collections.IList)layout["cooldown"];
-                Check(colors.Count==6 && (int)colors[5]==784 && cooldown.Count==6 &&
+                Check(((System.Collections.IList)layout["barEnds"]).Count==3 &&
+                    colors.Count==6 && (int)colors[5]==784 && cooldown.Count==6 &&
                     ((System.Collections.IList)cooldown[0]).Count==4 && ((System.Collections.IList)layout["mountIcons"]).Count==2,
                     "Ordered slot diagnostics and mount controls saved for "+side);
             }
             var scenes=(Dictionary<string,object>)doc["scenes"];
             var close=(System.Collections.IList)scenes["close"];
-            Check(scenes.Count==8 && close.Count==6 && close[0]==null && (string)close[1]=="lowContrast" &&
+            var lower=(System.Collections.IList)scenes["keysLower"];
+            Check(scenes.Count==9 && lower.Count==6 && (int)lower[3]==462 && (int)lower[5]==12 &&
+                close.Count==6 && close[0]==null && (string)close[1]=="lowContrast" &&
                 (int)close[2]==1253 && (int)close[3]==38 && ((System.Collections.IList)doc["clock"]).Count==3,
                 "Scene scores distinguish a low-contrast sample from zero and retain source coordinates");
         }
@@ -387,17 +391,53 @@ namespace KeyWindow
             Check(idle["autoReading"]==null && idle["autoConsecutive"]==null && ((System.Collections.IList)idle["history"]).Count==0,
                 "An inactive input monitor has no fabricated verdict, count or frame");
         }
+        static void MissingBarGrace()
+        {
+            foreach(int required in new[]{1,3,5}){
+                var feed=new HudFeed(new HudSettings{Confirmations=required});
+                feed.Publish(HudReading.BarMissing,0,false);
+                Check(feed.BlockReason(0)!=null,"No missing-bar grace at startup, confirmations="+required);
+                feed.Publish(HudReading.Field,100,false);
+                for(int t=400;t<=2200;t+=300){
+                    feed.Publish(HudReading.BarMissing,t,false);
+                    if(feed.BlockReason(t)!=null)throw new Exception("Interrupted field at "+t);
+                }
+                var frames=feed.Recent(2399);
+                Check(frames.Length==5 && frames[4].Reading==HudReading.BarMissing && frames[4].Consecutive==required &&
+                    feed.BlockReason(2399)==null && feed.BlockReason(2400)==HudSettings.Describe(HudReading.BarMissing) &&
+                    feed.Action==HudAction.None,"First missing stripe starts two seconds, raw readings preserved, confirmations="+required);
+                feed.Publish(HudReading.Field,2500,false);
+                Check(feed.BlockReason(2500)==null,"Field resumes immediately after bar timeout, confirmations="+required);
+            }
+            var slow=new HudFeed(new HudSettings{Confirmations=5,IntervalMs=1000});
+            slow.Publish(HudReading.Field,0,true);
+            slow.Publish(HudReading.BarMissing,1000,true);
+            slow.Publish(HudReading.BarMissing,2000,true);
+            Check(slow.BlockReason(2999)==null && slow.BlockReason(3000)!=null,
+                "The deadline does not wait for a fifth sample at a one-second polling interval");
+            foreach(bool enabled in new[]{true,false}){
+                var manual=new HudFeed(new HudSettings{AutoResume=false,PauseMissing=enabled});
+                manual.Publish(HudReading.Field,100,true);
+                for(int t=400;t<=2200;t+=300)manual.Publish(HudReading.BarMissing,t,true);
+                Check(manual.BlockReason(2399)==null && manual.Action==HudAction.None,
+                    "Manual resume never latches during grace, pause missing="+enabled);
+                manual.Publish(HudReading.Field,2500,true);
+                Check((manual.BlockReason(2500)!=null)==enabled && manual.Action==(enabled ? HudAction.Pause : HudAction.None),
+                    "Only an enabled missing-HUD pause latches on expiry before the next field frame");
+            }
+        }
         static void Samples()
         {
             foreach(var reading in new[]{HudReading.Town,HudReading.Mounted,HudReading.Inventory,HudReading.Menu,
-                HudReading.NoHud,HudReading.BarMissing,HudReading.Empty,HudReading.Death}){
+                HudReading.NoHud,HudReading.Empty,HudReading.Death}){
                 var feed=new HudFeed(new HudSettings());
-                feed.Publish(HudReading.Field,100,true);
+                feed.Publish(HudReading.Field,0,true);
+                feed.Publish(HudReading.BarMissing,100,true);
                 feed.Publish(reading,400,true);
                 feed.Publish(reading,400,true);
                 feed.Publish(reading,700,true);
                 Check(feed.BlockReason(700)==null && feed.Action==HudAction.None,reading+" needs three distinct frames");
-                feed.Publish(reading,1000,true);
+                feed.Publish(reading,1000,true,reading==HudReading.Menu ? HudReading.BarMissing : reading);
                 Check(feed.BlockReason(1000)!=null && feed.Action==(reading==HudReading.Death ? HudAction.Stop : HudAction.None),
                     reading+" applies its configured action");
                 feed.Publish(HudReading.Field,1300,true);
@@ -459,6 +499,7 @@ namespace KeyWindow
                 Preview();
                 History();
                 State();
+                MissingBarGrace();
                 Samples();
                 Actions();
                 return 0;

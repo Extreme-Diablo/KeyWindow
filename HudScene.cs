@@ -21,6 +21,7 @@ namespace KeyWindow
         {
             internal readonly int X, Y, Width, Height;
             readonly double[] weights;
+            readonly double threshold = .80;
 
             internal Feature(BinaryReader reader)
             {
@@ -32,8 +33,28 @@ namespace KeyWindow
                     (Width | Height) % 2 != 0 || X + Width > 1280 || Y + Height > 720)
                     throw new InvalidDataException();
                 weights = new double[Width * Height / 4];
+                for (int i = 0; i < weights.Length; i++) weights[i] = reader.ReadSByte();
+                Normalize();
+            }
+
+            // The glow on the keys tab changes the top half of the icon.
+            // Reuse the lower blocks, normalized for their own contrast.
+            internal Feature(Feature source, double lowerHalfThreshold)
+            {
+                X = source.X;
+                Y = source.Y + source.Height / 2;
+                Width = source.Width;
+                Height = source.Height / 2;
+                threshold = lowerHalfThreshold;
+                weights = new double[Width * Height / 4];
+                Array.Copy(source.weights, weights.Length, weights, 0, weights.Length);
+                Normalize();
+            }
+
+            void Normalize()
+            {
                 double sum = 0, squares = 0;
-                for (int i = 0; i < weights.Length; i++) sum += weights[i] = reader.ReadSByte();
+                for (int i = 0; i < weights.Length; i++) sum += weights[i];
                 for (int i = 0; i < weights.Length; i++)
                 {
                     weights[i] -= sum / weights.Length;
@@ -70,19 +91,19 @@ namespace KeyWindow
                         double norm = Math.Sqrt(variance);
                         if (detail == null)
                         {
-                            if (dot >= .80 * norm) return true;
+                            if (dot >= threshold * norm) return true;
                         }
                         else
                         {
                             detail.Best = Math.Max(detail.Best, dot / norm);
-                            detail.Passed |= dot >= .80 * norm;
+                            detail.Passed |= dot >= threshold * norm;
                         }
                     }
                 return false;
             }
         }
 
-        readonly Feature skull, deathText, close, keys, navigation, social, audio, controls;
+        readonly Feature skull, deathText, close, keys, keysLower, navigation, social, audio, controls;
         readonly double[] grid = new double[(160 + 3) * (48 + 3)];
         int[] native = new int[8192];
         internal Rectangle[] MatchedRegions { get; private set; }
@@ -96,6 +117,7 @@ namespace KeyWindow
                 deathText = new Feature(reader);
                 close = new Feature(reader);
                 keys = new Feature(reader);
+                keysLower = new Feature(keys, .90);
                 navigation = new Feature(reader);
                 social = new Feature(reader);
                 audio = new Feature(reader);
@@ -125,7 +147,7 @@ namespace KeyWindow
             // A nearby stripe must not suppress the overlay checks that a
             // missing stripe would have received at the original position.
             if ((missing || recoveredBar) && Pair(f, skull, deathText, f.Center)) return HudReading.Death;
-            if (Pair(f, close, keys, f.Right)) return HudReading.Inventory;
+            if (Pair(f, close, keys, f.Right, keysLower)) return HudReading.Inventory;
             if (!missing && !recoveredBar) return reading;
             if (Pair(f, navigation, social, f.Center) || Pair(f, audio, controls, f.Center)) return HudReading.Menu;
             return reading;
@@ -149,6 +171,7 @@ namespace KeyWindow
             return new {
                 skull = Measure(f, skull, f.Center), deathText = Measure(f, deathText, f.Center),
                 close = Measure(f, close, f.Right), keys = Measure(f, keys, f.Right),
+                keysLower = Measure(f, keysLower, f.Right),
                 navigation = Measure(f, navigation, f.Center), social = Measure(f, social, f.Center),
                 audio = Measure(f, audio, f.Center), controls = Measure(f, controls, f.Center)
             };
@@ -165,9 +188,14 @@ namespace KeyWindow
                 state, area.X, area.Y, area.Width, area.Height };
         }
 
-        bool Pair(Frame f, Feature first, Feature second, double anchor)
+        bool Pair(Frame f, Feature first, Feature second, double anchor, Feature alternate = null)
         {
-            if (!Match(f, first, anchor) || !Match(f, second, anchor)) return false;
+            if (!Match(f, first, anchor)) return false;
+            if (!Match(f, second, anchor))
+            {
+                if (alternate == null || !Match(f, alternate, anchor)) return false;
+                second = alternate;
+            }
             MatchedRegions = new[] { Bounds(f, first, anchor), Bounds(f, second, anchor) };
             return true;
         }
@@ -216,7 +244,7 @@ namespace KeyWindow
                 }
             }
             if (feature.Matches(grid, columns, 5, detail)) return true;
-            if (f.Scale <= 1 || (feature != close && feature != keys)) return false;
+            if (f.Scale <= 1 || (feature != close && feature != keys && feature != keysLower)) return false;
 
             // At larger scales a single sample can miss a narrow diagonal of the
             // inventory X. Average adjacent samples in place to recover the 2x2

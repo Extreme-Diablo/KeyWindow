@@ -20,9 +20,24 @@ namespace KeyWindow
                 Width = width;
                 Height = height;
                 weights = new double[width * height];
+                for (int i = 0; i < weights.Length; i++) weights[i] = reader.ReadInt16();
+                Normalize();
+            }
+
+            internal Template(Template source, int x, int width, int height)
+            {
+                Width = width;
+                Height = height;
+                weights = new double[width * height];
+                for (int y = 0; y < height; y++)
+                    Array.Copy(source.weights, y * source.Width + x, weights, y * width, width);
+                Normalize();
+            }
+
+            void Normalize()
+            {
                 double mean = 0, variance = 0;
-                for (int i = 0; i < weights.Length; i++)
-                    mean += weights[i] = reader.ReadInt16();
+                for (int i = 0; i < weights.Length; i++) mean += weights[i];
                 mean /= weights.Length;
                 for (int i = 0; i < weights.Length; i++)
                 {
@@ -67,7 +82,7 @@ namespace KeyWindow
         {
             internal readonly bool Center;
             internal readonly int SlotX, SlotY;
-            internal readonly Template Potion, Ornament, Bar;
+            internal readonly Template Potion, Ornament, Bar, BarLeft, BarRight;
 
             internal Layout(BinaryReader reader, bool center)
             {
@@ -77,13 +92,19 @@ namespace KeyWindow
                 Potion = new Template(reader, 22, 22);
                 Ornament = new Template(reader, center ? 42 : 50, center ? 26 : 28);
                 Bar = new Template(reader, 239, 10);
+                // Effect messages cover the middle, cooldown colors the lower rows.
+                BarLeft = new Template(Bar, 0, BarEndWidth, BarEndHeight);
+                BarRight = new Template(Bar, Bar.Width - BarEndWidth, BarEndWidth, BarEndHeight);
             }
         }
 
         readonly Layout left, middle;
         readonly Template clock, horse, empty, mountFifth, mountSixth;
         readonly Template[] cooldown = new Template[12];
-        internal int BarOffsetY { get; private set; }
+        internal const int BarEndWidth = 48, BarEndHeight = 5;
+        internal double BarOffsetY { get; private set; }
+        internal bool UsedBarEnds { get; private set; }
+        internal bool RecoveredBar { get { return BarOffsetY != 0 || UsedBarEnds; } }
 
         internal HudDetector()
         {
@@ -166,6 +187,7 @@ namespace KeyWindow
         HudReading Classify(Frame f, bool strip, bool? fixedLayout, out bool center)
         {
             BarOffsetY = 0;
+            UsedBarEnds = false;
             center = fixedLayout ?? true;
             if (!Valid(f)) return HudReading.NoHud;
             if (!strip && !ClockVisible(f)) return HudReading.NoHud;
@@ -193,33 +215,63 @@ namespace KeyWindow
                 }
                 // At fractional UI scales the narrow stripe can move relative to
                 // the slots. Only retry the selected HUD after the mount checks.
-                int dy;
-                if (NearbyBar(f, layout, out dy) < .80) return HudReading.BarMissing;
-                BarOffsetY = dy;
+                var match = SearchBar(f, layout);
+                if (match.FullPassed) BarOffsetY = match.FullY;
+                else if (match.EndsPassed)
+                {
+                    UsedBarEnds = true;
+                    BarOffsetY = match.EndsY;
+                }
+                else return HudReading.BarMissing;
             }
             return Skills(f, layout);
         }
 
-        double BarScore(Frame f, Layout layout, int dy = 0)
+        double BarScore(Frame f, Layout layout, double dy = 0)
         {
             if (!Sample(f, layout, layout.SlotX - 13, layout.SlotY - 30 + dy, 239, 10)) return -2;
             return layout.Bar.Score(gray, 239);
         }
 
-        double NearbyBar(Frame f, Layout layout, out int bestY)
+        struct BarMatch
         {
-            // Offsets are in the same 720-high coordinates as the template.
-            double best = -2;
-            bestY = 0;
-            for (int dy = -2; dy <= 2; dy++)
+            internal double Full, Left, Right;
+            internal double FullY, EndsY;
+            internal bool FullPassed { get { return Full >= .80; } }
+            internal bool EndsPassed { get { return Left >= .85 && Right >= .85; } }
+        }
+
+        BarMatch SearchBar(Frame f, Layout layout)
+        {
+            var match = new BarMatch { Full = -2, Left = -2, Right = -2 };
+            ScanBar(f, layout, -2, ref match);
+            // At larger scales adjacent reference rows can straddle the
+            // rendered stripe. Only retry the midpoints after both checks fail.
+            if (f.Scale > 1 && !match.FullPassed && !match.EndsPassed)
+                ScanBar(f, layout, -1.5, ref match);
+            return match;
+        }
+
+        void ScanBar(Frame f, Layout layout, double first, ref BarMatch match)
+        {
+            for (double dy = first; dy <= 2; dy++)
             {
-                if (dy == 0) continue;
                 double score = BarScore(f, layout, dy);
-                if (score <= best) continue;
-                best = score;
-                bestY = dy;
+                if (score == -2) continue;
+                if (score > match.Full || (dy == 0 && score == match.Full))
+                {
+                    match.Full = score;
+                    match.FullY = dy;
+                }
+                // Require both ends on the same row. Never combine independent peaks.
+                int pitch = layout.Bar.Width;
+                double a = layout.BarLeft.Score(gray, pitch);
+                double b = layout.BarRight.Score(gray, pitch, pitch - BarEndWidth);
+                if (Math.Min(a, b) <= Math.Min(match.Left, match.Right)) continue;
+                match.Left = a;
+                match.Right = b;
+                match.EndsY = dy;
             }
-            return best;
         }
 
         bool LowerVisible(Frame f, Layout layout, bool bar)
@@ -548,11 +600,7 @@ namespace KeyWindow
         object MeasureLayout(Frame f, Layout layout)
         {
             double bar = BarScore(f, layout);
-            int dyBar;
-            var stripe = new Peak();
-            stripe.Add(bar, 0, 0);
-            double nearby = NearbyBar(f, layout, out dyBar);
-            stripe.Add(nearby, 0, dyBar);
+            var stripe = SearchBar(f, layout);
             var potion = new Peak();
             var ornament = new Peak();
             var badge = new Peak();
@@ -585,7 +633,10 @@ namespace KeyWindow
             double fifth = MountControl(f, layout, 4, mountFifth);
             double sixth = MountControl(f, layout, 5, mountSixth);
             return new {
-                bar = ScoreValue(bar), barPeak = stripe.Values(), potion = potion.Values(), ornament = ornament.Values(),
+                bar = ScoreValue(bar),
+                barPeak = stripe.Full == -2 ? null : new[] { Math.Round(stripe.Full, 6), 0, stripe.FullY },
+                barEnds = stripe.Left == -2 ? null : new[] { Math.Round(stripe.Left, 6), Math.Round(stripe.Right, 6), stripe.EndsY },
+                potion = potion.Values(), ornament = ornament.Values(),
                 lower = potion.Score >= .90 || (bar >= .60 && ornament.Score >= .90),
                 mount = badge.Values(), mountIcons = new[] { ScoreValue(fifth), ScoreValue(sixth) },
                 transition = transition && fifth >= .90 && sixth >= .90,
