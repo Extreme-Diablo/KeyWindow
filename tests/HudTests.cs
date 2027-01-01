@@ -189,6 +189,54 @@ namespace KeyWindow
             }
         }
 
+        static void GaugeStripe(HudDetector detector, bool center, Color[] stripe)
+        {
+            // Simulate a dark gauge row above the five stable rows. No middle
+            // pixels are available to the full-width matcher.
+            const int width = HudDetector.BarEndWidth;
+            var left = new Color[width * 6];
+            var right = new Color[left.Length];
+            for (int i = 0; i < width; i++) left[i] = right[i] = Color.FromArgb(120, 120, 120);
+            for (int j = 1; j < 6; j++)
+            {
+                Array.Copy(stripe, 239 * j, left, width * j, width);
+                Array.Copy(stripe, 239 * (j + 1) - width, right, width * j, width);
+            }
+            int x = center ? 522 : 241, top = center ? 639 : 640;
+            foreach (var size in new[] { new Size(1280, 720), new Size(1360, 768), new Size(1600, 900) })
+            using (var strip = new Bitmap(size.Width, 150))
+            foreach (string test in new[] { "field", "town", "split", "one" })
+            {
+                double dy = size.Height == 720 ? 0 : size.Height == 768 ? -.5 : .5;
+                using (var g = Graphics.FromImage(strip)) g.Clear(Color.Gray);
+                DrawRegion(strip, size, center, x, top + dy, left, width);
+                if (test != "one")
+                    DrawRegion(strip, size, center, x + 239 - width,
+                        top + (test == "split" ? (dy == 0 ? 1 : -dy) : dy), right, width);
+                if (test != "town")
+                {
+                    var skill = new Color[28 * 28];
+                    for (int i = 0; i < skill.Length; i++) skill[i] = Color.OrangeRed;
+                    DrawRegion(strip, size, center, x - 1, top + 16, skill, 28);
+                }
+                var data = strip.LockBits(new Rectangle(Point.Empty, strip.Size), ImageLockMode.ReadOnly,
+                    PixelFormat.Format32bppArgb);
+                try
+                {
+                    bool detected;
+                    var actual = detector.ReadStrip(data.Scan0, data.Stride, strip.Width, strip.Height,
+                        out detected, size.Width, size.Height);
+                    bool valid = test == "field" || test == "town";
+                    var expected = !valid ? HudReading.BarMissing : test == "town" ? HudReading.Town : HudReading.Field;
+                    Check(actual == expected && detector.UsedInnerBarEnds == valid && detector.UsedBarEnds == valid &&
+                        detector.RecoveredBar == valid && detector.BarOffsetY == (valid ? dy : 0) &&
+                        (!valid || detected == center), "Gauge " + test + " center=" + center + " " + size +
+                        " got " + actual + " dy=" + detector.BarOffsetY);
+                }
+                finally { strip.UnlockBits(data); }
+            }
+        }
+
         static void ShiftedHud()
         {
             var detector=new HudDetector();
@@ -200,6 +248,7 @@ namespace KeyWindow
                     int v=Level(data);
                     stripe[i]=Color.FromArgb(v,v,v);
                 }
+                GaugeStripe(detector,center,stripe);
                 if(!center)data.BaseStream.Position+=2*(22*22+42*26+239*10);
                 var badge=new Color[400];
                 for(int i=0;i<badge.Length;i++){

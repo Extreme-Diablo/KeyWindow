@@ -263,7 +263,7 @@ namespace KeyWindow
             var input=(Dictionary<string,object>)doc["input"];
             Check((int)doc["schema"]==2 && (string)doc["version"]==BuildVersion.Number &&
                 (string)result["final"]=="NoHud" && (string)result["hud"]=="NoHud" && result["layout"]==null &&
-                !(bool)result["usedBarEnds"] &&
+                !(bool)result["usedBarEnds"] && !(bool)result["usedInnerBarEnds"] &&
                 (int)frame["width"]==1280 && (int)frame["height"]==720 && (int)frame["index"]==7 &&
                 (bool)frame["overlay"] && (int)frame["previewMs"]==300 && (int)settings["intervalMs"]==500 &&
                 (string)input["status"]==FirstStatus && (string)input["autoReading"]=="Town" && (bool)input["paused"],
@@ -284,6 +284,7 @@ namespace KeyWindow
                 var colors=(System.Collections.IList)layout["colorPixels"];
                 var cooldown=(System.Collections.IList)layout["cooldown"];
                 Check(((System.Collections.IList)layout["barEnds"]).Count==3 &&
+                    ((System.Collections.IList)layout["barInnerEnds"]).Count==3 &&
                     colors.Count==6 && (int)colors[5]==784 && cooldown.Count==6 &&
                     ((System.Collections.IList)cooldown[0]).Count==4 && ((System.Collections.IList)layout["mountIcons"]).Count==2,
                     "Ordered slot diagnostics and mount controls saved for "+side);
@@ -295,6 +296,93 @@ namespace KeyWindow
                 close.Count==6 && close[0]==null && (string)close[1]=="lowContrast" &&
                 (int)close[2]==1253 && (int)close[3]==38 && ((System.Collections.IList)doc["clock"]).Count==3,
                 "Scene scores distinguish a low-contrast sample from zero and retain source coordinates");
+        }
+        static void DrawSceneFeature(Bitmap image,BinaryReader data,int w,int h,double left,double top,double scale)
+        {
+            for(int row=0;row<h;row+=2)
+                for(int col=0;col<w;col+=2){
+                    int v=128+data.ReadSByte();
+                    for(int py=(int)Math.Round(top+row*scale);py<Math.Round(top+(row+2)*scale);py++)
+                        for(int px=(int)Math.Round(left+col*scale);px<Math.Round(left+(col+2)*scale);px++)
+                            image.SetPixel(px,py,Color.FromArgb(v,v,v));
+                }
+        }
+        static void ScaledMenu()
+        {
+            var scene=new HudScene();
+            var json=new JavaScriptSerializer();
+            foreach(int height in new[]{720,900})
+            foreach(int navigation in new[]{0,11})
+            foreach(int social in new[]{0,11})
+            using(var image=new Bitmap(height*16/9,height))
+            using(var data=new BinaryReader(typeof(HudScene).Assembly.GetManifestResourceStream("HudScenes.bin"))){
+                using(var g=Graphics.FromImage(image))g.Clear(Color.Gray);
+                double scale=height/720.0;
+                var expected=new Rectangle[2];
+                data.ReadUInt32();
+                // Draw the navigation and social tabs independently. A match must
+                // use one shared layout even if each tab is visible on its own.
+                for(int i=0;i<6;i++){
+                    int x=data.ReadUInt16(),y=data.ReadUInt16(),w=data.ReadUInt16(),h=data.ReadUInt16();
+                    if(i<4){data.BaseStream.Position+=w*h/4;continue;}
+                    double left=(x+(i==4 ? navigation : social))*scale;
+                    DrawSceneFeature(image,data,w,h,left,y*scale,scale);
+                    expected[i-4]=new Rectangle((int)Math.Round(left),(int)Math.Round(y*scale),
+                        (int)Math.Round(w*scale),(int)Math.Round(h*scale));
+                }
+                var p=image.LockBits(new Rectangle(Point.Empty,image.Size),System.Drawing.Imaging.ImageLockMode.ReadOnly,
+                    System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+                try{
+                    var actual=scene.Refine(HudReading.NoHud,p.Scan0,p.Stride,image.Width,image.Height);
+                    var regions=scene.MatchedRegions;
+                    var doc=json.Deserialize<Dictionary<string,object>>(json.Serialize(
+                        scene.MeasureFrame(p.Scan0,p.Stride,image.Width,image.Height)));
+                    var tabs=new[]{(System.Collections.IList)doc["navigation"],(System.Collections.IList)doc["social"]};
+                    bool both=tabs.All(t=>(string)t[1]=="pass" && Convert.ToDouble(t[0])>=.80);
+                    bool paired=navigation==social;
+                    Check(actual==(paired ? HudReading.Menu : HudReading.NoHud) && both==paired &&
+                        (paired ? regions!=null && regions.SequenceEqual(expected) &&
+                            tabs.Select(t=>new Rectangle((int)t[2],(int)t[3],(int)t[4],(int)t[5])).SequenceEqual(expected)
+                            : regions==null),
+                        "Menu detection, preview and snapshot share a tab layout, height="+height+
+                        " navigation="+navigation+" social="+social);
+                }finally{image.UnlockBits(p);}
+            }
+        }
+        static void ScaledInventory()
+        {
+            var scene=new HudScene();
+            using(var image=new Bitmap(1360,768))
+            using(var data=new BinaryReader(typeof(HudScene).Assembly.GetManifestResourceStream("HudScenes.bin"))){
+                using(var g=Graphics.FromImage(image))g.Clear(Color.Gray);
+                double scale=image.Height/720.0;
+                data.ReadUInt32();
+                // The X is at the horizontal search boundary and half a row down.
+                // A narrow shadow makes the original sample grids miss it.
+                for(int i=0;i<4;i++){
+                    int x=data.ReadUInt16(),y=data.ReadUInt16(),w=data.ReadUInt16(),h=data.ReadUInt16();
+                    if(i<2){data.BaseStream.Position+=w*h/4;continue;}
+                    double left=image.Width+(x-1280+(i==2 ? -2 : 0))*scale;
+                    double top=(y+(i==2 ? .5 : 0))*scale;
+                    DrawSceneFeature(image,data,w,h,left,top,scale);
+                    if(i==2)using(var g=Graphics.FromImage(image))g.DrawLine(Pens.Black,1336,41,1336,66);
+                }
+                foreach(bool full in new[]{true,false}){
+                    if(!full)using(var g=Graphics.FromImage(image))g.FillRectangle(Brushes.White,1302,480,26,13);
+                    var p=image.LockBits(new Rectangle(Point.Empty,image.Size),System.Drawing.Imaging.ImageLockMode.ReadOnly,
+                        System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+                    try{
+                        var actual=scene.Refine(HudReading.NoHud,p.Scan0,p.Stride,image.Width,image.Height);
+                        var json=new JavaScriptSerializer();
+                        var doc=json.Deserialize<Dictionary<string,object>>(json.Serialize(
+                            scene.MeasureFrame(p.Scan0,p.Stride,image.Width,image.Height)));
+                        Check(actual==(full ? HudReading.Inventory : HudReading.NoHud) &&
+                            (string)((System.Collections.IList)doc["close"])[1]==(full ? "pass" : "fail") &&
+                            (string)((System.Collections.IList)doc["keysLower"])[1]=="pass",
+                            "Scaled close button needs the complete keys tab in detection and diagnostics, full="+full);
+                    }finally{image.UnlockBits(p);}
+                }
+            }
         }
         static void Preview()
         {
@@ -496,6 +584,8 @@ namespace KeyWindow
                 Application.SetCompatibleTextRenderingDefault(false);
                 Options();
                 EditWhileRunning();
+                ScaledInventory();
+                ScaledMenu();
                 Preview();
                 History();
                 State();

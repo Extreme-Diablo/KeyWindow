@@ -96,10 +96,11 @@ namespace KeyWindow
                 var hud = detector.Read(pixels, stride, width, height, out center);
                 Reading = scenes.Refine(hud, pixels, stride, width, height, detector.RecoveredBar);
                 Scene = scenes.MatchedRegions;
+                double markOffset = detector.BarOffsetY + (detector.UsedInnerBarEnds ? HudDetector.InnerBarRow : 0);
                 Diagrams = hud == HudReading.NoHud || hud == HudReading.BarMissing ?
                     new[] { new Diagram(false, width, height, pixels, stride),
                             new Diagram(true, width, height, pixels, stride) } :
-                    new[] { new Diagram(center, width, height, pixels, stride, detector.BarOffsetY, detector.UsedBarEnds) };
+                    new[] { new Diagram(center, width, height, pixels, stride, markOffset, detector.UsedBarEnds) };
 
                 // The next TryRead unmaps this texture. Preserve exactly the
                 // displayed pixels, excluding row padding and preview markings.
@@ -115,7 +116,7 @@ namespace KeyWindow
                 history.Record(stamp, hud, Reading, Diagrams.Length == 2 ? (bool?)null : center);
                 Snapshot = new HudSnapshot { Pixels = data, Width = width, Height = height,
                     Captured = captured, History = history.Copy(), BarOffsetY = detector.BarOffsetY,
-                    UsedBarEnds = detector.UsedBarEnds };
+                    UsedBarEnds = detector.UsedBarEnds, UsedInnerBarEnds = detector.UsedInnerBarEnds };
 
                 double zoom = Math.Min(1, Math.Min(736.0 / width, 414.0 / height));
                 Image = new Bitmap(Math.Max(1, (int)Math.Round(width * zoom)),

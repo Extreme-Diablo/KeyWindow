@@ -67,11 +67,11 @@ namespace KeyWindow
 
             // Compare the normalized luminance pattern, allowing +/-2 reference
             // units. Each weight represents a 2x2 block of the original feature.
-            internal bool Matches(double[] grid, int pitch, int positions, Measurement detail)
+            internal bool Matches(double[] grid, int pitch, int positionsX, int positionsY, Measurement detail)
             {
                 if (detail != null) detail.Sampled = true;
-                for (int dy = 0; dy < positions; dy++)
-                    for (int dx = 0; dx < positions; dx++)
+                for (int dy = 0; dy < positionsY; dy++)
+                    for (int dx = 0; dx < positionsX; dx++)
                     {
                         int n = 0;
                         double sum = 0, squares = 0, dot = 0;
@@ -149,8 +149,24 @@ namespace KeyWindow
             if ((missing || recoveredBar) && Pair(f, skull, deathText, f.Center)) return HudReading.Death;
             if (Pair(f, close, keys, f.Right, keysLower)) return HudReading.Inventory;
             if (!missing && !recoveredBar) return reading;
-            if (Pair(f, navigation, social, f.Center) || Pair(f, audio, controls, f.Center)) return HudReading.Menu;
+            double? menu = NavigationAnchor(f);
+            if (menu.HasValue)
+            {
+                MarkPair(f, navigation, social, menu.Value);
+                return HudReading.Menu;
+            }
+            if (Pair(f, audio, controls, f.Center)) return HudReading.Menu;
             return reading;
+        }
+
+        double? NavigationAnchor(Frame f)
+        {
+            // Both groups of tabs move together when the top menu is re-centered.
+            // Never combine one group from each layout.
+            if (Match(f, navigation, f.Center) && Match(f, social, f.Center)) return f.Center;
+            double shifted = f.Center + 11 * f.Scale;
+            if (Match(f, navigation, shifted) && Match(f, social, shifted)) return shifted;
+            return null;
         }
 
         static Frame CreateFrame(IntPtr pixels, int stride, int width, int height)
@@ -168,11 +184,12 @@ namespace KeyWindow
         internal object MeasureFrame(IntPtr pixels, int stride, int width, int height)
         {
             Frame f = CreateFrame(pixels, stride, width, height);
+            double menu = NavigationAnchor(f) ?? f.Center;
             return new {
                 skull = Measure(f, skull, f.Center), deathText = Measure(f, deathText, f.Center),
                 close = Measure(f, close, f.Right), keys = Measure(f, keys, f.Right),
                 keysLower = Measure(f, keysLower, f.Right),
-                navigation = Measure(f, navigation, f.Center), social = Measure(f, social, f.Center),
+                navigation = Measure(f, navigation, menu), social = Measure(f, social, menu),
                 audio = Measure(f, audio, f.Center), controls = Measure(f, controls, f.Center)
             };
         }
@@ -181,6 +198,7 @@ namespace KeyWindow
         {
             var detail = new Measurement();
             Match(f, feature, anchor, detail);
+            if (feature == close && !detail.Passed) RetryClose(f, detail);
             var area = Bounds(f, feature, anchor);
             string state = !detail.Sampled ? "outside" : detail.Best == -2 ? "lowContrast" :
                 detail.Passed ? "pass" : "fail";
@@ -190,14 +208,24 @@ namespace KeyWindow
 
         bool Pair(Frame f, Feature first, Feature second, double anchor, Feature alternate = null)
         {
-            if (!Match(f, first, anchor)) return false;
-            if (!Match(f, second, anchor))
+            if (!Match(f, first, anchor))
+            {
+                // The extra close-button search requires the entire keys tab.
+                // Never combine it with the lower-half fallback.
+                if (first != close || !RetryClose(f)) return false;
+            }
+            else if (!Match(f, second, anchor))
             {
                 if (alternate == null || !Match(f, alternate, anchor)) return false;
                 second = alternate;
             }
-            MatchedRegions = new[] { Bounds(f, first, anchor), Bounds(f, second, anchor) };
+            MarkPair(f, first, second, anchor);
             return true;
+        }
+
+        void MarkPair(Frame f, Feature first, Feature second, double anchor)
+        {
+            MatchedRegions = new[] { Bounds(f, first, anchor), Bounds(f, second, anchor) };
         }
 
         static Rectangle Bounds(Frame f, Feature feature, double anchor)
@@ -212,13 +240,26 @@ namespace KeyWindow
                 9798 * ((pixel >> 16) & 255) + 16384) >> 15;
         }
 
-        bool Match(Frame f, Feature feature, double anchor, Measurement detail = null)
+        bool RetryClose(Frame f, Measurement detail = null)
+        {
+            if (f.Scale <= 1 || !Match(f, keys, f.Right)) return false;
+            // The normal averaged grid covers half-unit offsets on both axes.
+            // Also center the 2x2 footprint at integer offsets on either or both
+            // axes, including the outermost positions at +/-2.
+            return Match(f, close, f.Right, detail, 1, 0) ||
+                Match(f, close, f.Right, detail, 0, 1) ||
+                Match(f, close, f.Right, detail, 1, 1);
+        }
+
+        bool Match(Frame f, Feature feature, double anchor, Measurement detail = null,
+            int extraX = 0, int extraY = 0)
         {
             // Sample at block centers using bilinear interpolation. At 720 units
             // this is exactly the 2x2 mean used by generate_hud_scenes.py.
-            int columns = feature.Width + 3, rows = feature.Height + 3;
-            double u = anchor + (feature.X - 1) * f.Scale - .5;
-            double v = f.Top + (feature.Y - 1) * f.Scale - .5;
+            // An extra sample extends that axis by half a unit on each side.
+            int columns = feature.Width + 3 + extraX, rows = feature.Height + 3 + extraY;
+            double u = anchor + (feature.X - 1 - .5 * extraX) * f.Scale - .5;
+            double v = f.Top + (feature.Y - 1 - .5 * extraY) * f.Scale - .5;
             int x0 = (int)Math.Floor(u), y0 = (int)Math.Floor(v);
             int pitch = (int)Math.Floor(u + (columns - 1) * f.Scale) + 2 - x0;
             int lines = (int)Math.Floor(v + (rows - 1) * f.Scale) + 2 - y0;
@@ -243,7 +284,7 @@ namespace KeyWindow
                     grid[y * columns + x] = first * (1 - fy) + next * fy;
                 }
             }
-            if (feature.Matches(grid, columns, 5, detail)) return true;
+            if (extraX == 0 && extraY == 0 && feature.Matches(grid, columns, 5, 5, detail)) return true;
             if (f.Scale <= 1 || (feature != close && feature != keys && feature != keysLower)) return false;
 
             // At larger scales a single sample can miss a narrow diagonal of the
@@ -255,7 +296,7 @@ namespace KeyWindow
                     int p = y * columns + x;
                     grid[p] = (grid[p] + grid[p + 1] + grid[p + columns] + grid[p + columns + 1]) * .25;
                 }
-            return feature.Matches(grid, columns, 4, detail);
+            return feature.Matches(grid, columns, 4 + extraX, 4 + extraY, detail);
         }
     }
 }

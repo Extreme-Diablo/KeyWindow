@@ -24,13 +24,13 @@ namespace KeyWindow
                 Normalize();
             }
 
-            internal Template(Template source, int x, int width, int height)
+            internal Template(Template source, int x, int y, int width, int height)
             {
                 Width = width;
                 Height = height;
                 weights = new double[width * height];
-                for (int y = 0; y < height; y++)
-                    Array.Copy(source.weights, y * source.Width + x, weights, y * width, width);
+                for (int row = 0; row < height; row++)
+                    Array.Copy(source.weights, (y + row) * source.Width + x, weights, row * width, width);
                 Normalize();
             }
 
@@ -82,7 +82,7 @@ namespace KeyWindow
         {
             internal readonly bool Center;
             internal readonly int SlotX, SlotY;
-            internal readonly Template Potion, Ornament, Bar, BarLeft, BarRight;
+            internal readonly Template Potion, Ornament, Bar, BarLeft, BarRight, InnerLeft, InnerRight;
 
             internal Layout(BinaryReader reader, bool center)
             {
@@ -93,17 +93,22 @@ namespace KeyWindow
                 Ornament = new Template(reader, center ? 42 : 50, center ? 26 : 28);
                 Bar = new Template(reader, 239, 10);
                 // Effect messages cover the middle, cooldown colors the lower rows.
-                BarLeft = new Template(Bar, 0, BarEndWidth, BarEndHeight);
-                BarRight = new Template(Bar, Bar.Width - BarEndWidth, BarEndWidth, BarEndHeight);
+                int right = Bar.Width - BarEndWidth;
+                BarLeft = new Template(Bar, 0, 0, BarEndWidth, BarEndHeight);
+                BarRight = new Template(Bar, right, 0, BarEndWidth, BarEndHeight);
+                // The top row can contain the partially filled gauge above the slots.
+                InnerLeft = new Template(Bar, 0, InnerBarRow, BarEndWidth, BarEndHeight);
+                InnerRight = new Template(Bar, right, InnerBarRow, BarEndWidth, BarEndHeight);
             }
         }
 
         readonly Layout left, middle;
         readonly Template clock, horse, empty, mountFifth, mountSixth;
         readonly Template[] cooldown = new Template[12];
-        internal const int BarEndWidth = 48, BarEndHeight = 5;
+        internal const int BarEndWidth = 48, BarEndHeight = 5, InnerBarRow = 1;
         internal double BarOffsetY { get; private set; }
         internal bool UsedBarEnds { get; private set; }
+        internal bool UsedInnerBarEnds { get; private set; }
         internal bool RecoveredBar { get { return BarOffsetY != 0 || UsedBarEnds; } }
 
         internal HudDetector()
@@ -188,6 +193,7 @@ namespace KeyWindow
         {
             BarOffsetY = 0;
             UsedBarEnds = false;
+            UsedInnerBarEnds = false;
             center = fixedLayout ?? true;
             if (!Valid(f)) return HudReading.NoHud;
             if (!strip && !ClockVisible(f)) return HudReading.NoHud;
@@ -217,12 +223,13 @@ namespace KeyWindow
                 // the slots. Only retry the selected HUD after the mount checks.
                 var match = SearchBar(f, layout);
                 if (match.FullPassed) BarOffsetY = match.FullY;
-                else if (match.EndsPassed)
+                else
                 {
+                    if (!match.Ends.Passed && !match.Inner.Passed) return HudReading.BarMissing;
                     UsedBarEnds = true;
-                    BarOffsetY = match.EndsY;
+                    UsedInnerBarEnds = !match.Ends.Passed;
+                    BarOffsetY = UsedInnerBarEnds ? match.Inner.Y : match.Ends.Y;
                 }
-                else return HudReading.BarMissing;
             }
             return Skills(f, layout);
         }
@@ -233,21 +240,41 @@ namespace KeyWindow
             return layout.Bar.Score(gray, 239);
         }
 
+        struct EndMatch
+        {
+            internal double Left, Right, Y;
+            internal bool Passed { get { return Left >= .85 && Right >= .85; } }
+
+            internal void Add(double left, double right, double dy)
+            {
+                // Never combine independent peaks from different heights.
+                if (Math.Min(left, right) <= Math.Min(Left, Right)) return;
+                Left = left;
+                Right = right;
+                Y = dy;
+            }
+
+            internal double[] Values()
+            {
+                return Left == -2 ? null : new[] { Math.Round(Left, 6), Math.Round(Right, 6), Y };
+            }
+        }
+
         struct BarMatch
         {
-            internal double Full, Left, Right;
-            internal double FullY, EndsY;
+            internal double Full, FullY;
+            internal EndMatch Ends, Inner;
             internal bool FullPassed { get { return Full >= .80; } }
-            internal bool EndsPassed { get { return Left >= .85 && Right >= .85; } }
         }
 
         BarMatch SearchBar(Frame f, Layout layout)
         {
-            var match = new BarMatch { Full = -2, Left = -2, Right = -2 };
+            var none = new EndMatch { Left = -2, Right = -2 };
+            var match = new BarMatch { Full = -2, Ends = none, Inner = none };
             ScanBar(f, layout, -2, ref match);
             // At larger scales adjacent reference rows can straddle the
             // rendered stripe. Only retry the midpoints after both checks fail.
-            if (f.Scale > 1 && !match.FullPassed && !match.EndsPassed)
+            if (f.Scale > 1 && !match.FullPassed && !match.Ends.Passed)
                 ScanBar(f, layout, -1.5, ref match);
             return match;
         }
@@ -263,14 +290,16 @@ namespace KeyWindow
                     match.Full = score;
                     match.FullY = dy;
                 }
-                // Require both ends on the same row. Never combine independent peaks.
-                int pitch = layout.Bar.Width;
-                double a = layout.BarLeft.Score(gray, pitch);
-                double b = layout.BarRight.Score(gray, pitch, pitch - BarEndWidth);
-                if (Math.Min(a, b) <= Math.Min(match.Left, match.Right)) continue;
-                match.Left = a;
-                match.Right = b;
-                match.EndsY = dy;
+                int pitch = layout.Bar.Width, right = pitch - BarEndWidth;
+                match.Ends.Add(layout.BarLeft.Score(gray, pitch), layout.BarRight.Score(gray, pitch, right), dy);
+                // Reuse the same samples. Only try the inner strip at the nominal
+                // height and its immediate half steps, after checking both layouts.
+                if (Math.Abs(dy) <= .5)
+                {
+                    int offset = pitch * InnerBarRow;
+                    match.Inner.Add(layout.InnerLeft.Score(gray, pitch, offset),
+                        layout.InnerRight.Score(gray, pitch, offset + right), dy);
+                }
             }
         }
 
@@ -635,7 +664,7 @@ namespace KeyWindow
             return new {
                 bar = ScoreValue(bar),
                 barPeak = stripe.Full == -2 ? null : new[] { Math.Round(stripe.Full, 6), 0, stripe.FullY },
-                barEnds = stripe.Left == -2 ? null : new[] { Math.Round(stripe.Left, 6), Math.Round(stripe.Right, 6), stripe.EndsY },
+                barEnds = stripe.Ends.Values(), barInnerEnds = stripe.Inner.Values(),
                 potion = potion.Values(), ornament = ornament.Values(),
                 lower = potion.Score >= .90 || (bar >= .60 && ornament.Score >= .90),
                 mount = badge.Values(), mountIcons = new[] { ScoreValue(fifth), ScoreValue(sixth) },
