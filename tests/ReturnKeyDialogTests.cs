@@ -33,17 +33,20 @@ namespace KeyWindow
         }
         static void TestDialog()
         {
-            using(var d=new ReturnKeyDialog(Keys.T)){
+            using(var d=new ReturnKeyDialog(Keys.T,true,k=>k==Keys.T)){
                 var key=d.Controls.OfType<KeyField>().Single();
                 var send=d.Controls.OfType<OptionCheck>().Single();
                 var ok=(Button)d.AcceptButton;
                 Check(!d.Visible && send.Checked && key.Enabled && key.Value==Keys.T && ok.Enabled,
                     "Return key defaults to T and can match the ordinary stop key");
-                SavePreview(d);
+                Check(d.Controls.Cast<Control>().Any(c=>c.Text.Contains("종료 키에서")),
+                    "The return dialog warns when the chosen key would stop input");
                 key.Value=Keys.None;
                 Check(!ok.Enabled,"An empty key cannot be accepted while sending is enabled");
                 key.Value=Keys.LButton;
                 Check(ok.Enabled,"A mouse button can be saved as the return key");
+                Check(d.Controls.Cast<Control>().Any(c=>c.Text.Contains("마을 도착까지")),
+                    "The return dialog updates protection guidance for a non-stop key");
                 key.Value=Keys.Control|Keys.R;
                 Check(!ok.Enabled,"A key combination cannot be saved as the return key");
                 var msg=Message.Create(key.Handle,0x100,new IntPtr((int)Keys.F9),new IntPtr(1));
@@ -78,6 +81,7 @@ namespace KeyWindow
                 Check(d.SelectedKey==Keys.T,"Re-enabling a disabled return setting suggests T");
             }
             using(var d=new ReturnKeyDialog(Keys.T)){
+                SavePreview(d);
                 d.Controls.OfType<OptionCheck>().Single().Checked=false;
                 Click(d.AcceptButton);
                 Check(d.DialogResult==DialogResult.OK && d.SelectedKey==Keys.None,"Confirm can disable the return key");

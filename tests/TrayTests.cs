@@ -103,6 +103,10 @@ namespace KeyWindow
                 Tick(f,1800410);Tick(f,1800420,Keys.F5);
                 Check(!Get<StopSchedule>(f,"schedule").Armed && !Get<long?>(f,"startedAt").HasValue,
                     "Switching off the final sequence clears the one-shot timer");
+                Call(f,"ScheduleAfter",15,1800500L);
+                Call(f,"EndTestSession");
+                Check(Get<int>(f,"pendingMinutes")==0 && !Get<StopSchedule>(f,"schedule").Armed,
+                    "A timer chosen in the idle key test cannot follow a game after the test ends");
             }
         }
         static void MinimizedTools()

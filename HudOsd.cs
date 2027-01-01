@@ -42,6 +42,7 @@ namespace KeyWindow
             if(preview!=null)return preview+"  ·  인식 테스트";
             if(Active){
                 if(trayPaused)return "전체 일시정지  ·  트레이에서 재개";
+                if(ProtectingReturn)return "귀환 보호 중  ·  일시정지";
                 if(engine.WaitingForWindow)return engine.WaitStatus+"  ·  일시정지";
                 string status=engine.CurrentHudStatus ?? engine.HudBlock ?? "화면 확인 중";
                 string mode=aim!=null && aim.Waiting && !engine.ForegroundOnly ? "조준 대기" :

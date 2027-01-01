@@ -8,6 +8,39 @@ namespace KeyWindow
         Keys returnKey=Keys.T;
         ToolStripMenuItem returnItem;
 
+        // The player has already sent the key. Suppress skills for the cast,
+        // without sending another return or ending the run or its schedule.
+        internal const int ReturnTimeoutMs=20000;
+        ReturnCheck manualReturn;
+        bool ProtectingReturn { get { return manualReturn!=null; } }
+
+        bool IsStopBinding(Keys key)
+        {
+            return profile.Stops.Exists(stop=>Profile.Overlaps(stop,key));
+        }
+
+        void ProtectManualReturn(long now)
+        {
+            manualReturn=NewReturnCheck(target,engine.LatestHud,now);
+            activity.Write("직접 귀환",KeyName(returnKey)+" · 귀환 보호 시작");
+        }
+
+        void CheckManualReturn(long now)
+        {
+            if(!ProtectingReturn)return;
+            // Borrow the running engine's monitor. Never open a second capture
+            // or close the monitor which will keep enforcing the town setting.
+            string result;
+            if(now>=manualReturn.Expires)result="마을 화면 미확인 · 확인 시간 초과";
+            else{
+                var reading=manualReturn.Observe(engine.HudSource);
+                if(!reading.HasValue)return;
+                result=reading==HudReading.Town ? "마을 화면 확인" : "캐릭터 사망 화면 감지";
+            }
+            manualReturn=null;
+            activity.Write("직접 귀환",result+" · 귀환 보호 종료");
+        }
+
         // Keep the original binding until the key is released. A new game window
         // must never receive a pending return from an earlier run.
         sealed class ReturnRequest
@@ -23,7 +56,13 @@ namespace KeyWindow
         ReturnRequest pendingReturn;
         bool Returning { get { return pendingReturn!=null; } }
 
-        // Observation begins only after key-up. It never owns input or another reservation.
+        // Both kinds of return use identical evidence, freshness and timeout rules.
+        ReturnCheck NewReturnCheck(Target game,HudReading? before,long now)
+        {
+            return new ReturnCheck(before){Game=game,Expires=now+ReturnTimeoutMs,
+                Required=Math.Max(2,hudSettings.Confirmations),MaxGap=Math.Max(1000,2*hudSettings.IntervalMs)};
+        }
+
         sealed class ReturnCheck
         {
             internal Target Game;
@@ -41,11 +80,11 @@ namespace KeyWindow
                 alreadyTown=before==HudReading.Town;
             }
 
-            internal HudReading? Observe()
+            internal HudReading? Observe(IHudMonitor source)
             {
                 HudReading reading;
                 long stamp;
-                if(!Monitor.TryLatest(out reading,out stamp)){
+                if(source==null || !source.TryLatest(out reading,out stamp)){
                     missing=town=death=0;
                     return null;
                 }
@@ -92,7 +131,7 @@ namespace KeyWindow
                     game.Minimized ? "게임 창 최소화" : game.Hung ? "게임 창 응답 없음" : null;
                 if(issue==null){
                     if(check.Monitor==null)check.Monitor=OpenHud(game.Window,game.Pid);
-                    var result=check.Observe();
+                    var result=check.Observe(check.Monitor);
                     if(!result.HasValue)return;
                     if(result==HudReading.Death)issue="캐릭터 사망 화면 감지";
                 }
@@ -121,9 +160,13 @@ namespace KeyWindow
         void AddReturnKeyMenu()
         {
             returnItem=new ToolStripMenuItem("",null,delegate{
-                EditSchedule(()=>new ReturnKeyDialog(returnKey,hudSettings.Enabled && hudSettings.VerifyReturn),dialog=>{
+                EditSchedule(()=>new ReturnKeyDialog(returnKey,hudSettings.Enabled && hudSettings.VerifyReturn,
+                    IsStopBinding,hudSettings.Enabled),dialog=>{
                     returnKey=dialog.SelectedKey;
+                    StartCountdown(clock.ElapsedMilliseconds);
                     RefreshReturnKeyMenu();
+                    UpdateMeter();
+                    UpdateTray();
                     activity.Write("귀환 키 설정",returnKey==Keys.None ? "끄기" : KeyName(returnKey));
                 });
             });
@@ -136,29 +179,79 @@ namespace KeyWindow
             returnItem.Text="마을 귀환 키 · "+(returnKey==Keys.None ? "끄기" : KeyName(returnKey))+"…";
         }
 
+        bool PrepareIdleReturn(ReturnRequest request)
+        {
+            // A stopped engine can refer to an earlier run. Use only the current
+            // binding, its actual display mode and a fresh size check, with no aim.
+            var game=request.Game;
+            if(game==null || game!=BoundGame || request.Key==Keys.None)return false;
+            CancelReturnCheck();
+            try{
+                game.CheckAvailable();
+                if(osdLocked)throw new InvalidOperationException("Windows 잠금 상태");
+                if(OriginalRunning())throw new InvalidOperationException("기존 INPUT 실행 중");
+                HudReading reading;
+                long stamp;
+                if(hudSettings.Enabled && idleGame==game && idleHud!=null && idleHud.TryLatest(out reading,out stamp)){
+                    if(hudSettings.VerifyReturn)request.Before=reading;
+                    if(reading==HudReading.Death && hudSettings.StopOnDeath){
+                        bool? center;
+                        idleHud.BlockReason(out center);
+                        if(idleHud.Action==HudAction.Stop){StopForDeath();return false;}
+                    }
+                }
+                ReleaseIdleHud();
+                if(game.Minimized)parking.ObserveMinimize(game);
+                request.Area=new AimSession.GameArea(parking.SavedSize){Log=activity.Write};
+                RestoreGame("예약 귀환");
+                request.Area.Verify(game);
+                request.Direct=AimSession.DetectDisplay(game)!=GameDisplay.Windowed;
+                return true;
+            }catch(Exception e){
+                Fail(new InvalidOperationException("예약 귀환 생략 · "+e.Message,e));
+                UpdateView();
+                return false;
+            }
+        }
+
         void StopAndReturn(long now)
         {
             var game=target;
-            var savedAim=aim;
-            var area=engine.Area;
-            bool direct=engine.ForegroundOnly;
-            // Reuse a recent reading while the old monitor is still open. Never
-            // wait for a frame or postpone the scheduled stop for verification.
-            if(engine.DeathConfirmed){StopForDeath();return;}
-            HudReading? before=returnKey!=Keys.None && hudSettings.Enabled && hudSettings.VerifyReturn ?
-                engine.LatestHud : null;
-            if(!Stop("예약 시간이 되어 중지했습니다.","예약 중지"))return;
-            if(returnKey==Keys.None || game==null || !game.IsGame || game.Demo){
-                activity.Write("예약 중지","귀환 생략 · "+(returnKey==Keys.None ? "귀환 키 끄기" : "게임 미지정 또는 테스트"));
-                return;
-            }
+            var request=new ReturnRequest{Game=game,Key=returnKey,Next=now+350,Expires=now+2000};
+            if(Active){
+                if(engine.DeathConfirmed){StopForDeath();return;}
+                var inProgress=manualReturn;
+                request.Aim=aim;
+                request.Area=engine.Area;
+                request.Direct=engine.ForegroundOnly;
+                // Never wait for a frame or postpone the scheduled stop.
+                if(returnKey!=Keys.None && hudSettings.Enabled && hudSettings.VerifyReturn)
+                    request.Before=engine.LatestHud;
+                if(!Stop("예약 시간이 되어 중지했습니다.","예약 중지"))return;
+                if(returnKey==Keys.None || game==null || !game.IsGame || game.Demo){
+                    activity.Write("예약 중지","귀환 생략 · "+(returnKey==Keys.None ? "귀환 키 끄기" : "게임 미지정 또는 테스트"));
+                    return;
+                }
+                // A second return key can interrupt a portal the player is casting.
+                // Honor the stop but keep the original confirmation deadline.
+                if(inProgress!=null && inProgress.Game==game && now<inProgress.Expires){
+                    inProgress.Sent="직접 귀환 중 · 귀환 키 추가 전송 생략";
+                    activity.Write("예약 중지",inProgress.Sent);
+                    RecordStop("예약 중지 · "+inProgress.Sent);
+                    if(hudSettings.Enabled && hudSettings.VerifyReturn){
+                        returnCheck=inProgress;
+                        TickReturnCheck(now);
+                    }
+                    UpdateView();
+                    return;
+                }
+            }else if(!PrepareIdleReturn(request))return;
 
             // Let Windows finish restoring the game and processing queued key-ups.
             // Do not wait for a later session or try to cast more than once.
-            pendingReturn=new ReturnRequest{Game=game,Aim=savedAim,Area=area,Key=returnKey,Direct=direct,
-                Before=before,Next=now+350,Expires=now+2000};
-            activity.Write("예약 중지","귀환 키 "+KeyName(returnKey)+" 전송 대기 · "+TargetInfo());
-            if(direct && (!game.Foreground || game.Minimized)){
+            pendingReturn=request;
+            activity.Write("예약 중지","귀환 키 "+KeyName(request.Key)+" 전송 대기 · "+TargetInfo());
+            if(request.Direct && (!game.Foreground || game.Minimized)){
                 FinishReturn("전체 화면이나 최대화 상태에서 게임이 비활성이라 귀환 키를 보내지 않았습니다.",true);
                 return;
             }
@@ -219,8 +312,8 @@ namespace KeyWindow
                 error=true;
             }
             if(releasedAt.HasValue && r.Down && !error && reason==null && hudSettings.Enabled && hudSettings.VerifyReturn){
-                returnCheck=new ReturnCheck(r.Before){Game=r.Game,Sent=key+" 1회 전송",Expires=releasedAt.Value+20000,
-                    Required=Math.Max(2,hudSettings.Confirmations),MaxGap=Math.Max(1000,2*hudSettings.IntervalMs)};
+                returnCheck=NewReturnCheck(r.Game,r.Before,releasedAt.Value);
+                returnCheck.Sent=key+" 1회 전송";
                 detail=returnCheck.Sent+" · 마을 화면 확인 중";
             }
             ResetSample();

@@ -76,6 +76,50 @@ namespace KeyWindow
                 running.Block=null;
                 engine.Tick(10,false);
                 Check(Status(form)=="사냥터  ·  입력 중","OSD reflects resumed input");
+                profile.Stops.Remove(Keys.T);
+                form.SampleControls(true,k=>false,20);
+                form.SampleControls(true,k=>k==Keys.T,30);
+                int count=engine.Count;
+                Check(Status(form)=="귀환 보호 중  ·  일시정지" && !engine.FourHeld && !running.Closed,
+                    "Manual return releases held skills while the OSD and HUD stay live");
+                running.Stamp=330;
+                form.SampleControls(true,k=>false,330);
+                running.Reading=HudReading.Town;
+                running.Block="마을";
+                running.Stamp=630;
+                form.SampleControls(true,k=>false,630);
+                form.SampleControls(true,k=>false,690);
+                running.Stamp=930;
+                form.SampleControls(true,k=>false,930);
+                Check(Status(form).Contains("귀환 보호 중") && engine.Count==count,
+                    "The same town frame cannot be counted twice for manual return");
+                running.Stamp=1230;
+                form.SampleControls(true,k=>false,1230);
+                Check(Status(form)=="마을  ·  일시정지" && engine.Count==count && !running.Closed && engine.Running,
+                    "Three town frames end protection immediately without an intervening skill");
+                running.Reading=HudReading.Field;
+                running.Block=null;
+                running.Stamp=1530;
+                form.SampleControls(true,k=>false,1530);
+                Check(Status(form)=="사냥터  ·  입력 중" && engine.FourHeld && engine.Count>count,
+                    "Field re-entry resumes the original run after manual return");
+                Set(form,"returnKey",Keys.F8);
+                form.SampleControls(true,k=>k==Keys.F8,1600);
+                count=engine.Count;
+                for(int i=1;i<=25;i++){
+                    running.Stamp=1600+300*i;
+                    form.SampleControls(true,k=>false,running.Stamp);
+                }
+                Check(Status(form).Contains("귀환 보호 중") && engine.Count==count,
+                    "A long cast stays protected despite continued field readings");
+                running.Reading=HudReading.Town;
+                running.Block="마을";
+                for(int i=0;i<3;i++){
+                    running.Stamp+=300;
+                    form.SampleControls(true,k=>false,running.Stamp);
+                }
+                Check(Status(form)=="마을  ·  일시정지" && engine.Count==count && !running.Closed,
+                    "A custom return key also hands a late arrival back to the town rule");
                 Set(form,"trayPaused",true);
                 Check(Status(form).Contains("트레이에서 재개") && opens==2,"Explicit pause retains the manual resume instruction");
                 engine.Stop();

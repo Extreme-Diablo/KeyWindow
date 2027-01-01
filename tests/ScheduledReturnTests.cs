@@ -12,6 +12,7 @@ namespace KeyWindow
     {
         const BindingFlags Private=BindingFlags.Instance|BindingFlags.NonPublic;
         [DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
+        [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr window,int command);
         sealed class Game : Form
         {
             internal readonly List<Keys> Downs=new List<Keys>(),Ups=new List<Keys>();
@@ -95,6 +96,120 @@ namespace KeyWindow
             Call(m,"UpdateView");
             Application.DoEvents();
             return engine;
+        }
+        const long IdleStart=73000,IdleDue=IdleStart+Due;
+        static StopSchedule ScheduleIdle(MainForm m,Game receiver,Keys key=Keys.T)
+        {
+            Get<Timer>(m,"timer").Stop();
+            m.hudSettings.VerifyReturn=false;
+            Set(m,"target",receiver.Bind());
+            Set(m,"returnKey",key);
+            Call(m,"UpdateView");
+            Call(m,"ScheduleAfter",15,IdleStart);
+            Call(m,"UpdateView");
+            return Get<StopSchedule>(m,"schedule");
+        }
+        static void TestIdleReturn()
+        {
+            using(var g=new Game())
+            using(var m=new MainForm()){
+                var schedule=ScheduleIdle(m,g);
+                Check(Get<Engine>(m,"engine")==null && !Get<long?>(m,"startedAt").HasValue &&
+                    schedule.Armed && schedule.Describe(IdleStart+1000,DateTime.Today).Contains("00:14:59"),
+                    "Binding a game alone starts the return countdown immediately, with no input engine");
+                Tick(m,IdleDue-1);
+                Check(schedule.Armed && Get<object>(m,"pendingReturn")==null && g.Downs.Count==0,
+                    "The idle return waits for the original fifteen-minute deadline");
+                Tick(m,IdleDue);Tick(m,IdleDue+349);
+                Check(!schedule.Armed && Get<object>(m,"pendingReturn")!=null && g.Downs.Count==0,
+                    "The idle deadline consumes the reservation and observes the full key delay");
+                Tick(m,IdleDue+350);
+                Check(g.Downs.SequenceEqual(new[]{Keys.T}) && g.Ups.Count==0,
+                    "An idle game receives one return down after 350 ms");
+                Tick(m,IdleDue+650);Tick(m,IdleDue+5000);
+                Check(g.Downs.SequenceEqual(new[]{Keys.T}) && g.Ups.SequenceEqual(g.Downs) &&
+                    g.Buttons.Count==0 && !g.HasFocus && Get<Engine>(m,"engine")==null &&
+                    !Get<long?>(m,"startedAt").HasValue && Get<object>(m,"pendingReturn")==null && !schedule.Armed,
+                    "Idle return releases once, never starts repetition and never focuses the game");
+            }
+            using(var g=new Game())
+            using(var m=new MainForm()){
+                var engine=Start(m,g);
+                Tick(m,60000);
+                Call(m,"Stop","manual","중지 버튼");
+                Application.DoEvents();
+                int sent=g.Downs.Count;
+                Tick(m,Due-1);
+                Check(!engine.Running && !engine.FourHeld && g.Ups.Count==sent && !g.Downs.Contains(Keys.T) &&
+                    Get<StopSchedule>(m,"schedule").Armed && Get<object>(m,"pendingReturn")==null,
+                    "Manual stop releases the running keys while keeping the same game's return");
+                Tick(m,Due);Tick(m,Due+350);Tick(m,Due+650);Tick(m,Due+5000);
+                Check(!engine.Running && !g.HasFocus && !g.TBeforeRelease &&
+                    g.Downs.Skip(sent).SequenceEqual(new[]{Keys.T}) && g.Ups.Skip(sent).SequenceEqual(new[]{Keys.T}) &&
+                    !Get<StopSchedule>(m,"schedule").Armed,
+                    "The original return deadline survives manual stop without restarting input");
+            }
+            using(var g=new Game())
+            using(var m=new MainForm()){
+                var schedule=ScheduleIdle(m,g,Keys.F8);
+                var game=Get<Target>(m,"target");
+                ShowWindow(g.Handle,7); // SW_SHOWMINNOACTIVE on the private receiver only.
+                Tick(m,IdleDue-1);
+                Check(game.Minimized && schedule.Armed && g.Downs.Count==0,
+                    "An idle return does not restore a minimized game early");
+                Tick(m,IdleDue);Tick(m,IdleDue+350);Tick(m,IdleDue+650);
+                Check(!game.Minimized && !game.Foreground && !g.HasFocus && !schedule.Armed &&
+                    g.Downs.SequenceEqual(new[]{Keys.F8}) && g.Ups.SequenceEqual(g.Downs),
+                    "A minimized idle window receives its chosen return key once without focus");
+            }
+        }
+        static void TestIdleSkips()
+        {
+            using(var g=new Game())
+            using(var m=new MainForm()){
+                var schedule=ScheduleIdle(m,g,Keys.None);
+                Tick(m,IdleDue);Tick(m,IdleDue+500);
+                Check(!schedule.Armed && Get<int>(m,"pendingMinutes")==15 && g.Downs.Count==0,
+                    "An idle stop-only duration still waits for input when the return key is disabled");
+            }
+            using(var g=new Game())
+            using(var m=new MainForm()){
+                ScheduleIdle(m,g);
+                Tick(m,IdleDue);
+                g.Width+=20;
+                Tick(m,IdleDue+350);
+                Check(!g.HasFocus && g.Downs.Count==0 && Get<string>(m,"lastInputError").Contains("크기"),
+                    "An idle return also checks its own client size before sending");
+            }
+            using(var g=new Game())
+            using(var m=new MainForm()){
+                var schedule=ScheduleIdle(m,g);
+                Call(m,"CancelSchedule");
+                Tick(m,IdleDue);Tick(m,IdleDue+350);Tick(m,IdleDue+1000);
+                Check(!schedule.Armed && Get<object>(m,"pendingReturn")==null && g.Downs.Count==0 && g.Ups.Count==0,
+                    "An explicit cancellation suppresses idle return");
+            }
+            foreach(bool afterDeadline in new[]{false,true})
+            using(var original=new Game())
+            using(var replacement=new Game())
+            using(var m=new MainForm()){
+                var schedule=ScheduleIdle(m,original);
+                if(afterDeadline)Tick(m,IdleDue);
+                Set(m,"target",replacement.Bind());
+                if(!afterDeadline)Tick(m,IdleDue);
+                Tick(m,IdleDue+350);Tick(m,IdleDue+1000);
+                Check(!schedule.Armed && Get<object>(m,"pendingReturn")==null &&
+                    original.Downs.Count==0 && replacement.Downs.Count==0 && !original.HasFocus && !replacement.HasFocus,
+                    "An idle return cannot follow a replacement game window, after deadline="+afterDeadline);
+            }
+            using(var g=new Game())
+            using(var m=new MainForm()){
+                var schedule=ScheduleIdle(m,g,Keys.RButton);
+                Tick(m,IdleDue);Tick(m,IdleDue+350);Tick(m,IdleDue+1000);
+                Check(!schedule.Armed && Get<object>(m,"pendingReturn")==null && Get<Engine>(m,"engine")==null &&
+                    g.Buttons.Count==0 && g.Downs.Count==0 && !g.HasFocus,
+                    "An inactive game without a saved aim cannot receive an idle return click");
+            }
         }
         static void TestDefault()
         {
@@ -276,12 +391,11 @@ namespace KeyWindow
                     Get<string>(m,"lastInputError").Contains("크기"),
                     "A resize during the scheduled return delay cancels the pending input");
             }
-            foreach(string scenario in new[]{"disabled","manual","direct","changed","expired","cancel","replaced"}){
+            foreach(string scenario in new[]{"disabled","direct","changed","expired","cancel","replaced"}){
                 using(var g=new Game())
                 using(var m=new MainForm()){
                     if(scenario=="disabled")Set(m,"returnKey",Keys.None);
                     var engine=Start(m,g,scenario=="direct");
-                    if(scenario=="manual")Call(m,"Stop","manual",null);
                     Tick(m,Due);
                     if(scenario=="changed")g.Text="another title";
                     if(scenario=="cancel")Call(m,"Stop","cancel",null);
@@ -289,7 +403,7 @@ namespace KeyWindow
                     if(scenario!="expired")Tick(m,Due+500);
                     Tick(m,Due+3000);
                     Check(!engine.Running && !g.Downs.Contains(Keys.T) && Get<object>(m,"pendingReturn")==null &&
-                        ((scenario=="disabled" || scenario=="manual" || scenario=="cancel") || Get<string>(m,"lastInputError")!=null),
+                        ((scenario=="disabled" || scenario=="cancel") || Get<string>(m,"lastInputError")!=null),
                         "No return on "+scenario);
                 }
             }
@@ -307,6 +421,7 @@ namespace KeyWindow
             try{
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
+                TestIdleReturn();TestIdleSkips();
                 TestDefault();TestCustom();TestMouse();TestRecovery();TestSkips();
                 return 0;
             }catch(Exception e){Console.Error.WriteLine("FAIL "+e);return 1;}

@@ -426,9 +426,9 @@ namespace KeyWindow
                     "A long preview retains the complete 32-step text");
                 var example=m.ReadEditor();
                 Expect(example.StartKeys.SequenceEqual(new[]{Keys.F1,Keys.XButton1}) &&
-                    example.Stops.SequenceEqual(new[]{Keys.F2,Keys.T,Keys.XButton2}) &&
+                    example.Stops.SequenceEqual(new[]{Keys.F2,Keys.XButton2}) &&
                     example.Rules.Count==5 && example.DisabledRules.Any(s=>s.Slot==6 && s.Key==Keys.LButton),
-                    "The example adds X1/X2 alongside keyboard controls and leaves LMB disabled");
+                    "The example keeps T free for manual return, adds X1/X2 and leaves LMB disabled");
                 long now=10;
                 Sample(m,now,Keys.F5);
                 var steps=rows[0].Steps;

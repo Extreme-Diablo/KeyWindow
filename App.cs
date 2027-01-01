@@ -732,6 +732,7 @@ namespace KeyWindow
             if(e.Reason==Microsoft.Win32.SessionSwitchReason.SessionUnlock)osdLocked=false;
             CloseOsd();
             CancelReturnCheck();
+            ClearSchedule("Windows 세션 변경 · 예약 취소");
             bool interrupted=Active && target!=null && !target.Demo;
             Stop("Windows 세션 변경으로 중지했습니다.");
             if(interrupted)NotifyProblem("입력 중지","Windows 세션이 변경되었습니다.");
@@ -1063,7 +1064,7 @@ namespace KeyWindow
             if(e.CloseReason==CloseReason.UserClosing && !DiscardOrSave()){
                 activity.Write("종료 취소","설정 편집으로 복귀");
                 e.Cancel=true;busy=false;ResetSample();timer.Start();
-            }
+            }else ClearSchedule("헬퍼 종료 · 예약 취소");
         }
         void ResetSample(){sampled=false;pressed.Clear();ignoredButtons.Clear();ResetPauseKeys();}
         string TargetInfo()
@@ -1073,6 +1074,7 @@ namespace KeyWindow
         }
         void ResetBinding(string reason)
         {
+            UnbindSchedule(reason);
             CloseOsd();
             CancelReturnCheck();
             RestoreGame("창 지정 해제");
@@ -1121,6 +1123,7 @@ namespace KeyWindow
             var previous=MatchesGame(target,window.Text) ? target : null;
             try{
                 if(previous!=null){
+                    UnbindSchedule("테스트 창 선택");
                     RestoreGame("테스트 창 선택");
                     parkingError=null;
                     keepVisible=false;
@@ -1462,6 +1465,7 @@ namespace KeyWindow
         }
         void Fail(Exception e)
         {
+            ClearSchedule("입력 오류 · 예약 취소");
             bool notify=target!=null && !target.Demo;
             string reason=e.Message;
             if (Active || aim!=null || parking.Parked)
@@ -1490,6 +1494,7 @@ namespace KeyWindow
         }
         void StopForDeath()
         {
+            ClearSchedule("캐릭터 사망 · 예약 취소");
             const string message="캐릭터 사망으로 중지했습니다.";
             if(Stop(message,"화면 인식 · 캐릭터 사망"))SetNote(message,false,true);
             NotifyProblem("캐릭터 사망","일반 동작과 연속 키를 중지했습니다.");
@@ -1508,10 +1513,12 @@ namespace KeyWindow
             string label=target==null ? (gameFinder==null ? "‘게임 창 지정’ 또는 ‘테스트’를 선택하세요." : window.Text+" · 자동 연결 대기") : target.Name+" · "+mode;
             if(Returning)label+=" · 귀환 키 "+KeyName(returnKey);
             else if(CheckingReturn)label="예약 귀환 · 마을 화면 확인 중";
+            else if(!Active && ReturnScheduled)label+=" · 예약 귀환 대기 ("+KeyName(returnKey)+")";
             if(target!=null && target.Demo && savedGame!=null)label+=" · 게임 창 지정 유지";
             if(Active && engine.ForegroundOnly)
                 label+=" · "+DisplayName+(engine.FocusPaused ? " · 게임 복귀 대기" : " · 직접 플레이");
             if(Active && trayPaused)label+=" · 트레이에서 재개";
+            else if(Active && ProtectingReturn)label+=" · 귀환 보호 중";
             else if(Active && engine.WaitingForWindow)label+=" · "+engine.WaitStatus;
             else if(Active && !engine.FocusPaused && engine.HudStatus!=null)label=engine.HudStatus+" · "+label;
             if(Active && !engine.ForegroundOnly && aim!=null)label+=" · "+aim.Status;
@@ -1521,7 +1528,8 @@ namespace KeyWindow
             meter.SetTone(error ? Amber : Muted);
             string text=parkingError ?? (error || (!Active && showNotice) ? notice : label);
             if(!error && Active && !engine.ForegroundOnly && aim!=null && TextRenderer.MeasureText(text,meter.Font).Width>meter.Width){
-                string phase=trayPaused ? "트레이에서 재개" : engine.WaitingForWindow ? engine.WaitStatus : engine.HudBlock ?? mode;
+                string phase=trayPaused ? "트레이에서 재개" : ProtectingReturn ? "귀환 보호 중" :
+                    engine.WaitingForWindow ? engine.WaitStatus : engine.HudBlock ?? mode;
                 text=phase+" · "+aim.Status;
             }
             meter.Text=text;
@@ -1655,6 +1663,7 @@ namespace KeyWindow
                     }
                     foreach(var s in profile.Sequences)
                         if(s.Type==0 && held(s.Trigger))down.Add(s.Trigger);
+                    if(returnKey!=Keys.None && !down.Contains(returnKey) && held(returnKey))down.Add(returnKey);
                 }
                 var last=new HashSet<Keys>(pressed);
                 pressed.Clear();pressed.UnionWith(down);
@@ -1666,6 +1675,14 @@ namespace KeyWindow
                     else if(refresh)UpdateView();
                     return;
                 }
+                // Stop bindings take precedence. Only a fresh, physical key-down
+                // in the target may start protection, never a focus change.
+                bool wasProtecting=ProtectingReturn;
+                if(Active && hudSettings.Enabled && !trayPaused && foreground && sameContext && down.Contains(returnKey) &&
+                    !last.Contains(returnKey) && !IsStopBinding(returnKey) &&
+                    (!target.IsGame || target.Foreground))ProtectManualReturn(now);
+                if(Active)CheckManualReturn(now);
+                refresh|=wasProtecting!=ProtectingReturn;
                 bool wasRunning=Active;
                 if(focusChanged && wasRunning){
                     activity.Write("창 전환",foreground ? "대상 활성" : "대상 비활성");
@@ -1675,12 +1692,12 @@ namespace KeyWindow
                 }
                 bool waitingForWindow=Active && engine.WaitingForWindow;
                 bool recovering=Active && engine.RecoveryPending;
-                if(waitingForWindow)startKey=Keys.None;
+                if(waitingForWindow || ProtectingReturn)startKey=Keys.None;
                 if(startKey!=Keys.None && stopKey==Keys.None && !pause && !trayPaused && Active && !engine.SequenceOnly)refresh|=RecaptureAim(startKey,CaptureAim);
                 if(startKey!=Keys.None && !pause && !trayPaused && (!Active || engine.SequenceOnly) && !StartRun(startKey,now))return;
                 if(target==null)return;
                 foreach(var seq in profile.Sequences){
-                    if(trayPaused || seq.Type!=0)continue;
+                    if(trayPaused || ProtectingReturn || seq.Type!=0)continue;
                     if(!sameContext || !down.Contains(seq.Trigger) || last.Contains(seq.Trigger))continue;
                     if((pause || waitingForWindow) && (!Active || !engine.IsSequenceRunning(seq)))continue;
                     if(target.IsGame && !target.Foreground)break;
@@ -1722,7 +1739,7 @@ namespace KeyWindow
                     string positionStatus=aim==null ? "" : aim.PositionStatus;
                     bool useAim=aim!=null && !parking.Parked && !engine.ForegroundOnly;
                     if(!trayPaused && useAim)aim.Tick(now,engine);
-                    engine.Tick(now,pause,useAim && aim.Waiting,trayPaused);
+                    engine.Tick(now,pause,useAim && aim.Waiting,trayPaused,ProtectingReturn);
                     if(engine.HudRequest==HudAction.Stop){
                         StopForDeath();
                         return;
@@ -1732,7 +1749,7 @@ namespace KeyWindow
                         ToggleTrayPause(now);
                         return;
                     }
-                    bool nextPause=trayPaused || pause || engine.FocusPaused || engine.WaitingForWindow || engine.HudBlock!=null;
+                    bool nextPause=trayPaused || ProtectingReturn || pause || engine.FocusPaused || engine.WaitingForWindow || engine.HudBlock!=null;
                     bool pauseChanged=paused!=nextPause;
                     paused=nextPause;
                     refresh|=previousHud!=engine.HudStatus || waitingForWindow!=engine.WaitingForWindow || recovering!=engine.RecoveryPending ||
@@ -1743,7 +1760,7 @@ namespace KeyWindow
                         activity.Write("복구 후 입력",detail);
                     }
                     if(pauseChanged)activity.Write(paused ? "일시정지" : "재개",
-                        engine.WaitingForWindow ? engine.WaitStatus : engine.FocusPaused ? "게임 창 비활성" :
+                        ProtectingReturn ? "귀환 보호 중" : engine.WaitingForWindow ? engine.WaitStatus : engine.FocusPaused ? "게임 창 비활성" :
                         engine.HudBlock!=null ? engine.HudBlock :
                         paused ? "잠시 멈춤 키" : recovering ? "자동 복구 완료" : waitingForWindow ? "활성 창 확인 완료" :
                         wasFocusPaused ? "게임 창 복귀" : previousHud!=engine.HudStatus ?

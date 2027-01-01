@@ -81,7 +81,8 @@ namespace KeyWindow
                 Engine.OpenHud=()=>Before;
                 Set("engine",Engine);
                 Form.OpenHud=(window,pid)=>{
-                    if(window!=game.Window || pid!=game.Pid || Engine.Running || !Before.Closed)
+                    if(window!=game.Window || pid!=game.Pid || Engine.Running ||
+                        (Get<Engine>("engine")!=null && !Before.Closed))
                         throw new Exception("Wrong binding or verification before stop");
                     Opens++;
                     return After;
@@ -141,7 +142,8 @@ namespace KeyWindow
                 Check(s.Checking && !s.After.Closed,"Repeated or older captures cannot confirm town");
                 s.Frame(900,HudReading.Town);
                 s.Frame(22000,null);
-                Check(!s.Checking && s.After.Closed && s.Single && s.Warnings==0 && s.Get<int>("pendingMinutes")==30 &&
+                Check(!s.Checking && s.After.Closed && s.Single && s.Warnings==0 &&
+                    s.Get<StopSchedule>("schedule").Describe(Released+1000,DateTime.Now).Contains("00:29:59") &&
                     s.Stop.Contains("마을 화면 확인") && !s.Stop.Contains("확인 중"),
                     "Fresh pre-stop field and three town frames confirm the screen and retain the next schedule");
             }
@@ -173,8 +175,72 @@ namespace KeyWindow
             }
         }
 
+        static void VerifyIdleDeadline()
+        {
+            using(var s=new Scenario()){
+                s.Set("engine",null);
+                // Simulate selecting a local time yesterday. No system clock changes.
+                s.Call("ScheduleAt",DateTime.Today.AddDays(-1),new TimeSpan(3,25,0));
+                s.Form.SampleControls(false,k=>false,Due);
+                s.Form.SampleControls(false,k=>false,Due+350);
+                Application.DoEvents();
+                Check(s.Opens==0 && s.Game.Downs==1 && s.Game.Ups==0 && !s.Get<StopSchedule>("schedule").Armed,
+                    "An idle clock deadline sends one return without starting input or capture");
+                s.Form.SampleControls(false,k=>false,Released);
+                Application.DoEvents();
+                Check(s.Checking && s.Single && s.Opens==1 && s.Get<Engine>("engine")==null,
+                    "An idle return starts the same town check only after key release");
+                s.Frame(300,HudReading.Field);
+                s.Frame(600,HudReading.Town);
+                s.Frame(900,HudReading.Town);
+                s.Frame(1200,HudReading.Town);
+                Check(!s.Checking && s.After.Closed && s.Stop.Contains("마을 화면 확인") && s.Warnings==0 && s.Single,
+                    "Town confirmation also works when repetition was never started");
+            }
+            foreach(string skip in new[]{"disabled","unbound","test","detach","lock","error","death"}){
+                using(var s=new Scenario()){
+                    s.Set("engine",null);
+                    if(skip=="disabled")s.Set("returnKey",Keys.None);
+                    if(skip=="test")s.Set("target",Target.ForTest(s.Game.Handle));
+                    if(skip=="unbound")s.Set("target",null);
+                    s.Call("ScheduleAt",DateTime.Today.AddDays(-1),new TimeSpan(3,25,0));
+                    if(skip=="detach")s.Call("ResetBinding","test");
+                    if(skip=="lock"){
+                        var handle=s.Form.Handle;
+                        s.Call("SessionChanged",null,new Microsoft.Win32.SessionSwitchEventArgs(Microsoft.Win32.SessionSwitchReason.SessionLock));
+                    }
+                    if(skip=="error")s.Call("Fail",new InvalidOperationException("test"));
+                    if(skip=="death"){
+                        s.Set("idleGame",s.Get<Target>("target"));
+                        s.Set("idleHud",new TestHud{Reading=HudReading.Death,Action=HudAction.Stop});
+                    }
+                    s.Call("CheckScheduledStop",Due);
+                    s.Form.SampleControls(false,k=>false,Due+500);
+                    s.Form.SampleControls(false,k=>false,Due+900);
+                    Application.DoEvents();
+                    Check(!s.Get<StopSchedule>("schedule").Armed && s.Game.Downs==0 && s.Game.Ups==0 &&
+                        s.Get<object>("pendingReturn")==null && !s.Checking && s.Opens==0,"No idle return on "+skip);
+                }
+            }
+        }
+
         static void VerifyFailures()
         {
+            using(var s=new Scenario()){
+                s.Before.Reading=HudReading.Field;
+                s.Engine.Start(Due-500);
+                s.Call("RunStarted",Due-500);
+                s.Call("ScheduleAt",DateTime.Today.AddDays(-1),new TimeSpan(3,25,0));
+                s.Call("ProtectManualReturn",Due-300);
+                s.Form.SampleControls(false,k=>false,Due);
+                s.Form.SampleControls(false,k=>false,Due+350);
+                Application.DoEvents();
+                Check(!s.Engine.Running && s.Game.Downs==0 && s.Checking && s.Opens==1 &&
+                    s.Get<object>("pendingReturn")==null,"A scheduled stop never interrupts a direct portal with a second key");
+                for(int i=1;i<=3;i++)s.Frame(300*i,HudReading.Town);
+                Check(!s.Checking && s.After.Closed && s.Warnings==0 && s.Game.Downs==0 &&
+                    s.Stop.Contains("마을 화면 확인"),"The scheduled check inherits the manual field reading and confirms arrival");
+            }
             using(var s=new Scenario()){
                 s.Start(HudReading.Town);
                 for(int i=1;i<=6;i++)s.Frame(i*300,i<=2 ? HudReading.NoHud : HudReading.Town);
@@ -250,6 +316,7 @@ namespace KeyWindow
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
                 VerifyTransition();
+                VerifyIdleDeadline();
                 VerifyFailures();
                 return 0;
             }catch(Exception e){Console.Error.WriteLine("FAIL "+e);return 1;}

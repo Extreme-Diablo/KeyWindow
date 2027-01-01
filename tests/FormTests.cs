@@ -433,6 +433,69 @@ namespace KeyWindow
                     "Stop still releases input and returning to System reads the current Windows setting");
             }
         }
+        static void TestManualReturn()
+        {
+            using(var receiver=new ReceiverForm())
+            using(var m=new MainForm()){
+                Get<Timer>(m,"timer").Stop();
+                m.Display(TestProfiles.WithRules(),null);
+                Bind(m,receiver);
+                Sample(m,0,true);Sample(m,20,true,Keys.F1);Sample(m,40,true,Keys.T);
+                Expect(Get<Keys>(m,"returnKey")==Keys.T && !Get<Engine>(m,"engine").Running && Held(receiver)=="—",
+                    "A configured stop takes priority over the default return key");
+            }
+            foreach(var key in new[]{Keys.T,Keys.F8,Keys.XButton2,Keys.None})
+            using(var receiver=new ReceiverForm())
+            using(var m=new MainForm()){
+                Get<Timer>(m,"timer").Stop();
+                typeof(MainForm).GetField("returnKey",Private).SetValue(m,key);
+                var p=TestProfiles.WithRules();
+                p.Stops.Remove(Keys.T);
+                p.MinPress=p.MaxPress=80;
+                p.Rules.Single(r=>r.Key==Keys.D4).Pause=false;
+                var sequence=new KeySequence{Slot=1,Trigger=Keys.F5,Steps={
+                    new SequenceStep{Key=Keys.A,WaitMs=100},new SequenceStep{Key=Keys.B,WaitMs=200}}};
+                p.Sequences.Add(sequence);
+                m.Display(p,null);
+                Bind(m,receiver);
+                Sample(m,0,true);Sample(m,20,true,Keys.F1,Keys.F5);
+                var engine=Get<Engine>(m,"engine");
+                if(key==Keys.None){
+                    Sample(m,40,true,Keys.T);
+                    Expect(engine.FourHeld && engine.Progress(sequence,40).Value.Down,
+                        "Turning return off removes protection for T");
+                    continue;
+                }
+                Sample(m,40,false,key);
+                Sample(m,50,true,key);Sample(m,55,true,key);
+                Sample(m,60,true);
+                Expect(engine.FourHeld && engine.Progress(sequence,60).Value.Down,
+                    "Background presses and a key held across focus return are ignored for "+key);
+
+                const long pressed=70;
+                long until=pressed+MainForm.ReturnTimeoutMs;
+                int hits=Get<int>(receiver,"hits");
+                Sample(m,pressed,true,key);
+                Expect(engine.Running && !engine.FourHeld && Held(receiver)=="—" &&
+                    engine.Progress(sequence,pressed).Value.Paused,"Manual return releases exempt holds and sequences for "+key);
+                Sample(m,pressed+500,true,key);Sample(m,pressed+700,true);Sample(m,until-1,true);
+                Expect(engine.Count==hits && Get<int>(receiver,"hits")==hits && Held(receiver)=="—" &&
+                    engine.Progress(sequence,until-1).Value.RemainingMs==100,
+                    "No skills or duplicate return are sent during protection for "+key);
+                Sample(m,until,true);
+                Expect(engine.FourHeld && engine.FourCount==2 && !engine.Progress(sequence,until).Value.Paused,
+                    "A missing town transition times out without rearming a held return key for "+key);
+                Sample(m,until+99,true);
+                Expect(engine.PressCount(Keys.B)==0,"The sequence preserves its remaining wait for "+key);
+                Sample(m,until+100,true);
+                Expect(engine.PressCount(Keys.B)==1 && engine.PressCount(key)==0 && Get<int>(receiver,"hits")==engine.Count,
+                    "The next sequence step resumes without replaying "+key);
+                Sample(m,until+110,true,key);Sample(m,until+120,true,Keys.F2);
+                Expect(!engine.Running && Held(receiver)=="—","Stop works during a second manual return for "+key);
+                Sample(m,until+130,true);Sample(m,until+150,true,Keys.F1);
+                Expect(Get<Engine>(m,"engine").FourHeld,"Restart does not inherit the previous return guard for "+key);
+            }
+        }
         static void RunTests()
         {
             using(var m=new MainForm())
@@ -623,6 +686,7 @@ namespace KeyWindow
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
                 RunTests();
+                TestManualReturn();
                 TestKeyboardCapture();
                 TestMouseFields();
                 TestExtraStartsAndDuplicates();

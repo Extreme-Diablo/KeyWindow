@@ -319,6 +319,7 @@ namespace KeyWindow
         readonly Func<IntPtr> readForeground;
         internal Func<AimSession> ReadAim { get; set; }
         IHudMonitor hud;
+        internal IHudMonitor HudSource { get { return hud; } }
         internal Func<IHudMonitor> OpenHud { get; set; }
         internal string HudBlock { get; private set; }
         internal bool? CenterHud { get; private set; }
@@ -730,12 +731,12 @@ namespace KeyWindow
             ReportRetry("자동 복구 완료 · 같은 창 응답 및 입력 동기화 확인 · "+(now-recoveryStarted)+
                 "ms 경과 · 확인 "+recoveryChecks+"회",true);
         }
-        public void Tick(long nowMs, bool paused, bool waitForAim=false, bool suspendAll=false)
+        public void Tick(long nowMs, bool paused, bool waitForAim=false, bool suspendAll=false, bool protectReturn=false)
         {
             if (!Running) return;
             try
             {
-                TickInput(nowMs,paused,waitForAim,suspendAll);
+                TickInput(nowMs,paused,waitForAim,suspendAll,protectReturn);
             }
             catch (Exception e)
             {
@@ -744,7 +745,7 @@ namespace KeyWindow
                 throw;
             }
         }
-        void TickInput(long nowMs,bool paused,bool waitForAim,bool suspendAll)
+        void TickInput(long nowMs,bool paused,bool waitForAim,bool suspendAll,bool protectReturn)
         {
             try{
                 if(RecoveryPending){
@@ -759,11 +760,14 @@ namespace KeyWindow
                 SampleHud(synced && (ForegroundOnly || lastForeground==true));
                 if(!waitForAim)CheckGameSize();
                 FocusPaused=!suspendAll && ForegroundOnly && !synced;
+                // Keep observing the HUD while a player channels a town portal.
+                // Every skill, even a hold exempt from pause keys, must release.
+                bool blockAll=FocusPaused || suspendAll || protectReturn || HudBlock!=null;
                 if (sequences.Count!=0)
-                    TickSequences(nowMs,paused || waitForAim || !synced || HudBlock!=null);
+                    TickSequences(nowMs,paused || waitForAim || !synced || blockAll);
                 // Focus loss suspends every rule, including rows exempt from the
                 // manual pause key. Never send a background activation in this mode.
-                if(FocusPaused || suspendAll || HudBlock!=null){
+                if(blockAll){
                     foreach(Slot slot in slots){
                         Release(slot);
                         slot.Paused=true;

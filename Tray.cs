@@ -24,6 +24,10 @@ namespace KeyWindow
         ToolStripMenuItem trayTitle,trayStatus,pauseItem,stopItem,recoverItem,scheduleItem,cancelItem,filesItem;
         ToolStripMenuItem updateItem,hudItem;
         readonly StopSchedule schedule=new StopSchedule();
+        // A return belongs to one binding, never to a title or a future game.
+        Target scheduledGame;
+        Target BoundGame { get { return target!=null && target.IsGame && !target.Demo ? target : null; } }
+        bool ReturnScheduled { get { return scheduledGame!=null && scheduledGame==target && returnKey!=Keys.None; } }
         int pendingMinutes;
         long? startedAt;
         long nextMenuRefresh;
@@ -146,6 +150,7 @@ namespace KeyWindow
             if(!valid)return "설정 확인";
             if(!Active)return target==null ? "대상 미지정" : target.Demo ? "테스트 준비" : "준비";
             if(trayPaused)return "전체 일시정지";
+            if(ProtectingReturn)return "귀환 보호 중";
             if(engine.WaitingForWindow)return engine.WaitStatus;
             if(engine.FocusPaused)return "게임 복귀 대기";
             if(engine.HudBlock!=null)return engine.HudBlock;
@@ -176,7 +181,8 @@ namespace KeyWindow
             stopItem.Text=Returning ? "귀환 취소" : "중지";
             recoverItem.Enabled=target!=null && target.IsGame && !target.Demo && (parking.Parked || target.Minimized);
             cancelItem.Enabled=schedule.Armed || pendingMinutes!=0;
-            scheduleItem.Text="예약 중지"+(cancelItem.Enabled ? "   ·   "+ScheduleText(now) : "");
+            scheduleItem.Text=(!Active && ReturnScheduled ? "예약 귀환" : "예약 중지")+
+                (cancelItem.Enabled ? "   ·   "+ScheduleText(now) : "");
             RefreshReturnKeyMenu();
             filesItem.Enabled=!Active && !busy && !Returning;
             updateItem.Text=updateQuery!=null ? "업데이트 확인 중…" : pendingUpdate!=null ? "업데이트 확인 결과" : "업데이트 확인";
@@ -194,7 +200,7 @@ namespace KeyWindow
                 next=next ?? AppIcon ?? SystemIcons.Application;
                 if(trayIcon.Icon!=next)trayIcon.Icon=next;
                 string text="KeyWindow · "+TrayState()+
-                    (pendingMinutes>0 || schedule.Armed ? " · 예약 중지" : "")+" · "+Text;
+                    (!Active && ReturnScheduled ? " · 예약 귀환" : pendingMinutes>0 || schedule.Armed ? " · 예약 중지" : "")+" · "+Text;
                 if(text.Length>63)text=text.Substring(0,62)+"…";
                 if(trayIcon.Text!=text)trayIcon.Text=text;
             }catch(Exception e){activity.Write("트레이 오류",e.Message);}
@@ -243,19 +249,31 @@ namespace KeyWindow
         void ScheduleAfter(int minutes,long now)
         {
             schedule.Cancel();
-            pendingMinutes=Active ? 0 : minutes;
-            if(Active)schedule.After(now,minutes);
+            scheduledGame=BoundGame;
+            pendingMinutes=minutes;
+            StartCountdown(now);
             activity.Write("예약 중지",ScheduleText(now));
+            UpdateMeter();
+            UpdateTray();
+        }
+        void StartCountdown(long now)
+        {
+            if(pendingMinutes==0 || (!Active && !ReturnScheduled))return;
+            schedule.After(now,pendingMinutes);
+            pendingMinutes=0;
+        }
+        void ScheduleAt(DateTime now,TimeSpan selectedTime)
+        {
+            pendingMinutes=0;
+            scheduledGame=BoundGame;
+            schedule.At(now,selectedTime);
+            activity.Write("예약 중지",ScheduleText(clock.ElapsedMilliseconds));
+            UpdateMeter();
             UpdateTray();
         }
         void ChooseStopTime()
         {
-            EditSchedule(()=>new StopTimeDialog(DateTime.Now),dialog=>{
-                pendingMinutes=0;
-                schedule.At(DateTime.Now,dialog.SelectedTime);
-                activity.Write("예약 중지",ScheduleText(clock.ElapsedMilliseconds));
-                UpdateTray();
-            });
+            EditSchedule(()=>new StopTimeDialog(DateTime.Now),dialog=>ScheduleAt(DateTime.Now,dialog.SelectedTime));
         }
         void EditSchedule<T>(Func<T> create,Action<T> apply) where T:TrayEditor
         {
@@ -283,40 +301,51 @@ namespace KeyWindow
         }
         void CancelSchedule()
         {
+            ClearSchedule("예약 취소");
+            UpdateMeter();
+            UpdateTray();
+        }
+        void ClearSchedule(string reason=null)
+        {
+            if(reason!=null && (schedule.Armed || pendingMinutes>0))activity.Write("예약 중지",reason);
+            scheduledGame=null;
             pendingMinutes=0;
             schedule.Cancel();
-            activity.Write("예약 중지","예약 취소");
-            UpdateTray();
+        }
+        void UnbindSchedule(string reason)
+        {
+            if(scheduledGame!=null || target!=null)ClearSchedule(reason+" · 예약 취소");
         }
         void RunStarted(long now)
         {
             CancelReturnCheck();
             startedAt=now;
+            if(scheduledGame==null && (pendingMinutes>0 || schedule.Armed))scheduledGame=BoundGame;
             if(pendingMinutes>0){
-                schedule.After(now,pendingMinutes);
-                pendingMinutes=0;
+                StartCountdown(now);
                 activity.Write("예약 중지",ScheduleText(now));
             }
         }
         void RunEnded()
         {
             trayPaused=false;
+            manualReturn=null;
             ResetPauseKeys();
             if(!startedAt.HasValue)return;
             startedAt=null;
-            if(schedule.Armed)activity.Write("예약 중지","실행 종료로 예약 취소 · 귀환 생략");
-            schedule.Cancel();
-            pendingMinutes=0;
+            if(ReturnScheduled)activity.Write("예약 중지","입력 중지 · 예약 귀환 유지 · "+ScheduleText(clock.ElapsedMilliseconds));
+            else ClearSchedule("실행 종료로 예약 취소 · 귀환 생략");
         }
         bool CheckScheduledStop(long now)
         {
             if(!schedule.Armed || !schedule.Due(now,DateTime.Now))return false;
-            schedule.Cancel();
-            if(!Active){
-                activity.Write("예약 중지","실행 대기 중 예약 만료");
+            bool changed=scheduledGame!=null && scheduledGame!=target;
+            if(changed || (!Active && !ReturnScheduled)){
+                ClearSchedule(changed ? "대상 창 변경 · 예약 취소" : "실행 대기 중 예약 만료");
                 UpdateTray();
                 return false;
             }
+            ClearSchedule();
             StopAndReturn(now);
             ResetSample();
             return true;
