@@ -8,6 +8,18 @@ namespace KeyWindow
     internal static class TrayTests
     {
         const BindingFlags Private=BindingFlags.NonPublic|BindingFlags.Instance;
+        [System.Runtime.InteropServices.DllImport("user32.dll",EntryPoint="GetWindowLongW")]
+        static extern int GetWindowLong(IntPtr window,int index);
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        static extern IntPtr GetWindow(IntPtr window,uint command);
+        static bool Switchable(Form view)
+        {
+            // Inspect the shell-facing HWND without sending Alt+Tab or changing focus.
+            const int appWindow=0x40000,toolWindow=0x80,noActivate=0x08000000;
+            if(!view.Visible || !view.ShowInTaskbar || view.Owner!=null || view.ContainsFocus)return false;
+            int style=GetWindowLong(view.Handle,-20);
+            return GetWindow(view.Handle,4)==IntPtr.Zero && (style&(appWindow|toolWindow|noActivate))==appWindow;
+        }
         static T Get<T>(MainForm f,string name)
         {
             return (T)typeof(MainForm).GetField(name,Private).GetValue(f);
@@ -124,7 +136,9 @@ namespace KeyWindow
                 var town=Get<ToolStripMenuItem>(form,"returnItem");
                 var front=Target.GetForegroundWindow();
                 diagnostics.PerformClick();
-                var owned=Get<DiagnosticsForm>(form,"diagnostics");
+                var original=Get<DiagnosticsForm>(form,"diagnostics");
+                Check(Switchable(original) && Target.GetForegroundWindow()==front,
+                    "Diagnostics open as an independent Alt+Tab window without taking focus");
                 form.WindowState=FormWindowState.Minimized;
                 Tick(form,0);Tick(form,20,Keys.F1);
                 var engine=Get<Engine>(form,"engine");
@@ -135,15 +149,14 @@ namespace KeyWindow
                 diagnostics.PerformClick();
                 var panel=Get<DiagnosticsForm>(form,"diagnostics");
                 diagnostics.PerformClick();
-                Check(owned.IsDisposed && panel==Get<DiagnosticsForm>(form,"diagnostics") &&
-                    panel.Owner==null && panel.Visible && !panel.ContainsFocus && minimized(),
-                    "Repeated diagnostics replace a hidden owned panel without restoring or activating the helper");
+                Check(original==panel && panel==Get<DiagnosticsForm>(form,"diagnostics") && Switchable(panel) && minimized(),
+                    "Minimizing the helper preserves the same independently selectable diagnostics window");
                 var test=menu.Items.OfType<ToolStripMenuItem>().Single(i=>i.Text=="화면 인식 테스트");
                 test.PerformClick();
                 var preview=Get<HudPreview>(form,"trayPreview");
                 var view=preview.Window;
                 test.PerformClick();
-                Check(view==preview.Window && view.Owner==null && view.Visible && !view.ContainsFocus && minimized() &&
+                Check(view==preview.Window && Switchable(view) && minimized() &&
                     view.Controls["HudSave"].Text=="상태저장" && Get<HudSettingsDialog>(form,"hudEditor")==null &&
                     preview.CurrentStatus=="연결된 게임 창이 없습니다." && engine.FourHeld,
                     "Direct tray preview opens once during input without showing settings or restoring the helper");
@@ -163,18 +176,18 @@ namespace KeyWindow
                 test.PerformClick();
                 view=hud.Preview.Window;
                 test.PerformClick();
-                Check(view==hud.Preview.Window && view.Visible && preview.Window==null && minimized(),
-                    "Direct tray access reuses the test when settings were opened first");
+                Check(view==hud.Preview.Window && Switchable(view) && preview.Window==null && minimized(),
+                    "A preview opened from settings is also a separate Alt+Tab window reused by the tray");
                 Call(form,"RefreshTrayMenu",40L);
                 settings.PerformClick();
-                Check(hud.Visible && !hud.Modal && hud.Owner==null && !hud.ContainsFocus && minimized() &&
+                Check(Switchable(hud) && !hud.Modal && minimized() &&
                     hud==Get<HudSettingsDialog>(form,"hudEditor") && Get<TrayEditor>(form,"scheduleEditor")==null &&
                     scheduleItem.Enabled && Get<ToolStripMenuItem>(form,"stopItem").Enabled && engine.FourHeld,
                     "Repeated screen settings requests share one window and leave scheduling and stop available");
                 time.PerformClick();
                 var editor=Get<StopTimeDialog>(form,"scheduleEditor");
                 Call(form,"RefreshTrayMenu",60L);
-                Check(editor.Visible && !editor.Modal && editor.Owner==null && !scheduleItem.Enabled && hud.Visible &&
+                Check(Switchable(editor) && !editor.Modal && !scheduleItem.Enabled && hud.Visible &&
                     Get<ToolStripMenuItem>(form,"stopItem").Enabled && minimized(),
                     "The time picker opens alongside screen settings and leaves stop available");
                 int count=engine.Count;
@@ -190,7 +203,7 @@ namespace KeyWindow
                 Call(form,"RefreshTrayMenu",900L);
                 town.PerformClick();
                 var key=Get<ReturnKeyDialog>(form,"scheduleEditor");
-                Check(key.Visible && !key.Modal && key.Owner==null && minimized(),"The return-key editor opens independently");
+                Check(Switchable(key) && !key.Modal && minimized(),"The return-key editor opens independently for Alt+Tab");
                 key.Controls.OfType<KeyField>().Single().Value=Keys.F9;
                 key.AcceptButton.PerformClick();
                 Check(key.IsDisposed && Get<Keys>(form,"returnKey")==Keys.F9 && minimized(),"The return-key choice survives independent close");

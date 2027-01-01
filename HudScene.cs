@@ -111,7 +111,8 @@ namespace KeyWindow
             internal double Scale, Top, Center, Right;
         }
 
-        internal HudReading Refine(HudReading reading, IntPtr pixels, int stride, int width, int height)
+        internal HudReading Refine(HudReading reading, IntPtr pixels, int stride, int width, int height,
+            bool recoveredBar = false)
         {
             MatchedRegions = null;
             bool missing = reading == HudReading.NoHud || reading == HudReading.BarMissing;
@@ -121,9 +122,11 @@ namespace KeyWindow
                 Math.Abs((long)stride) < 4L * width || Math.Abs((long)stride) * height > int.MaxValue)
                 return reading;
             Frame f = CreateFrame(pixels, stride, width, height);
-            if (missing && Pair(f, skull, deathText, f.Center)) return HudReading.Death;
+            // A nearby stripe must not suppress the overlay checks that a
+            // missing stripe would have received at the original position.
+            if ((missing || recoveredBar) && Pair(f, skull, deathText, f.Center)) return HudReading.Death;
             if (Pair(f, close, keys, f.Right)) return HudReading.Inventory;
-            if (!missing) return reading;
+            if (!missing && !recoveredBar) return reading;
             if (Pair(f, navigation, social, f.Center) || Pair(f, audio, controls, f.Center)) return HudReading.Menu;
             return reading;
         }

@@ -14,6 +14,10 @@ namespace KeyWindow
     internal static class UpdateTests
     {
         const BindingFlags Private=BindingFlags.Instance|BindingFlags.NonPublic;
+        [System.Runtime.InteropServices.DllImport("user32.dll",EntryPoint="GetWindowLongW")]
+        static extern int GetWindowLong(IntPtr window,int index);
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        static extern IntPtr GetWindow(IntPtr window,uint command);
         static readonly Version newer=new Version(GitHubRelease.Current.Major+1,0,0);
         static T Get<T>(MainForm f,string field){return (T)typeof(MainForm).GetField(field,Private).GetValue(f);}
         static void Call(MainForm f,string method,params object[] args){typeof(MainForm).GetMethod(method,Private).Invoke(f,args);}
@@ -54,6 +58,11 @@ namespace KeyWindow
             using(var dialog=new UpdateResultForm(version,open)){
                 dialog.Opacity=0;
                 dialog.Show();
+                const int appWindow=0x40000,toolWindow=0x80,noActivate=0x08000000;
+                int style=GetWindowLong(dialog.Handle,-20);
+                Check(dialog.ShowInTaskbar && dialog.Owner==null && GetWindow(dialog.Handle,4)==IntPtr.Zero &&
+                    (style&(appWindow|toolWindow|noActivate))==appWindow,
+                    "The update result can be selected in Alt+Tab");
                 var labels=dialog.Controls.OfType<Label>().Select(l=>l.Text).ToArray();
                 var yes=dialog.Controls.OfType<Button>().SingleOrDefault(b=>b.Text=="예");
                 Check(labels.Contains("현재 버전") && labels.Contains("최신 버전") &&

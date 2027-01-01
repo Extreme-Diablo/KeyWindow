@@ -19,7 +19,7 @@ namespace KeyWindow
         internal int[] Pixels;
         internal int Width, Height;
         internal HudHistory.Frame[] History;
-        internal int PreviewMs, FrameNumber;
+        internal int PreviewMs, FrameNumber, BarOffsetY;
         internal InputState InputStatus;
         internal HudSettings Settings;
         internal bool Overlay;
@@ -60,7 +60,7 @@ namespace KeyWindow
             var fields = new Dictionary<string, object> {
                 { "schema", 2 }, { "version", BuildVersion.Number },
                 { "result", new { final = current.Reading.ToString(), hud = current.Hud.ToString(),
-                    layout = current.Layout, consecutive = current.Consecutive } },
+                    layout = current.Layout, consecutive = current.Consecutive, barOffsetY = BarOffsetY } },
                 { "history", DescribeHistory(History, current.Stamp) },
                 { "frame", new {
                     capturedAt = Captured.ToString(time, CultureInfo.InvariantCulture),

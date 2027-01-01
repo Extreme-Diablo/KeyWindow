@@ -122,7 +122,7 @@ class SceneReplay
                 int s = frame.Stride, w = image.Width, h = image.Height;
                 bool center;
                 var reading = hud.Read(p, s, w, h, out center);
-                var refined = scene.Refine(reading, p, s, w, h);
+                var refined = scene.Refine(reading, p, s, w, h, hud.BarOffsetY != 0);
                 var forced = scene.Refine(HudReading.NoHud, p, s, w, h);
                 var missing = scene.Refine(HudReading.BarMissing, p, s, w, h);
                 Console.WriteLine("{0} {1} {2} {3} {4}", reading, refined, forced, missing, center ? "C" : "L");
@@ -134,6 +134,9 @@ class SceneReplay
                     var expected = overlay && forced == HudReading.Inventory ? HudReading.Inventory : state;
                     if (scene.Refine(state, p, s, w, h) != expected)
                         throw new Exception("Incorrect panel priority for " + state);
+                    var recovered = overlay && forced != HudReading.NoHud ? forced : state;
+                    if (scene.Refine(state, p, s, w, h, true) != recovered)
+                        throw new Exception("Incorrect scene priority after a stripe offset for " + state);
                 }
             }
             finally { image.UnlockBits(frame); }

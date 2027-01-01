@@ -1,6 +1,5 @@
 using System;
 using System.Drawing;
-using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
 namespace KeyWindow
@@ -8,7 +7,6 @@ namespace KeyWindow
     internal sealed partial class MainForm
     {
         DiagnosticsForm diagnostics;
-        [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr window,IntPtr after,int x,int y,int width,int height,uint flags);
         // Retain only the last event of each kind for this instance, even with the panel closed.
         string lastStop,lastInputError,lastRecovery;
         static string DiagnosticEvent(string detail)
@@ -22,22 +20,13 @@ namespace KeyWindow
         void OpenDiagnostics()
         {
             if(busy || !Enabled || Disposing || IsDisposed)return;
-            bool detached=WindowState==FormWindowState.Minimized;
-            // Windows hides owned windows on minimize. Reopen a hidden panel
-            // independently instead of restoring its owner.
-            if(detached && diagnostics!=null && diagnostics.Owner!=null){
-                diagnostics.Dispose();
-                diagnostics=null;
-            }
             if(diagnostics==null || diagnostics.IsDisposed){
                 diagnostics=new DiagnosticsForm(this,UpdateDiagnostics);
                 diagnostics.FormClosed+=delegate{diagnostics=null;};
-                if(detached)diagnostics.Show();
-                else diagnostics.Show(this);
+                diagnostics.Show();
             }else{
                 UpdateDiagnostics(diagnostics);
-                if(detached)SetWindowPos(diagnostics.Handle,IntPtr.Zero,0,0,0,0,0x213); // Raise without activation.
-                else diagnostics.Activate();
+                diagnostics.RaiseWithoutActivation();
             }
             // Log one snapshot on request, not the periodic refresh.
             if(diagnostics!=null)activity.Write("실행 상태 진단",diagnostics.Status.Text+" · "+diagnostics.WindowName.Text+
@@ -94,7 +83,7 @@ namespace KeyWindow
         internal DiagnosticsForm(MainForm owner,Action<DiagnosticsForm> update)
         {
             Text="실행 상태 진단 · KeyWindow "+Application.ProductVersion;
-            ShowInTaskbar=false;
+            ShowInTaskbar=true;
             MinimizeBox=false;
             bool detached=owner.WindowState==FormWindowState.Minimized;
             Rectangle work=(detached ? Screen.FromPoint(Cursor.Position) : Screen.FromControl(owner)).WorkingArea;

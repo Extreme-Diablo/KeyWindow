@@ -53,7 +53,7 @@ namespace KeyWindow
                 var view=Get<DiagnosticsForm>(form,"diagnostics");
                 string title="실행 상태 진단 · KeyWindow "+BuildVersion.Number;
                 Check(view.Text==title,"Diagnostics title displays the current build version before binding");
-                Check(view.Visible && view.Owner==form && Get<Timer>(view,"refresh").Enabled &&
+                Check(view.Visible && view.Owner==null && view.ShowInTaskbar && Get<Timer>(view,"refresh").Enabled &&
                     view.WindowName.Text=="대상 미지정" && view.Response.Text=="확인할 창 없음" &&
                     view.Error.Text=="이전 오류 없음" && view.StopReason.Text=="중지 기록 없음" &&
                     view.Recovery.Text=="복구 기록 없음","Diagnostics open without a target or fictitious history");

@@ -139,6 +139,10 @@ namespace KeyWindow
                 Expect(field.Value==Keys.None,"Losing focus cancels mouse capture");
             }
             using(var d=new SequenceDialog(1,Keys.None,new List<SequenceStep>())){
+                var sequenceStyle=(CreateParams)typeof(SequenceDialog).GetProperty("CreateParams",Private).GetValue(d,null);
+                const int appWindow=0x40000,toolWindow=0x80,noActivate=0x08000000;
+                Expect(d.ShowInTaskbar && (sequenceStyle.ExStyle&(appWindow|toolWindow|noActivate))==appWindow,
+                    "The modal sequence editor requests its own Alt+Tab entry");
                 var fields=Get<Panel>(d,"rows").Controls.OfType<KeyField>().OrderBy(c=>c.Top).ToArray();
                 var trigger=Get<KeyField>(d,"trigger");
                 MouseDown(trigger,MouseButtons.Left);

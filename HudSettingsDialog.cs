@@ -28,7 +28,7 @@ namespace KeyWindow
         internal HudSettingsDialog(HudSettings current,Func<Target> select,HudPreview shared=null)
         {
             Text="화면 인식 설정";
-            ShowInTaskbar=false;
+            ShowInTaskbar=true;
             MinimizeBox=false;
             StartPosition=FormStartPosition.CenterParent;
             FitScreen(464,606);
@@ -90,6 +90,7 @@ namespace KeyWindow
         internal void StartPreview()
         {
             int ms,count;
+            if(preview.Window!=null)preview.Window.RaiseWithoutActivation();
             preview.Start(ValidTiming(out ms,out count) ? ms : Settings.IntervalMs);
         }
 
@@ -145,7 +146,7 @@ namespace KeyWindow
             if(hudEditor==null && trayPreview==null)trayPreview=new HudPreview(this,()=>target,delegate{});
             var preview=hudEditor!=null ? hudEditor.Preview : trayPreview;
             if(preview.Window!=null){
-                SetWindowPos(preview.Window.Handle,IntPtr.Zero,0,0,0,0,0x213);
+                preview.Window.RaiseWithoutActivation();
                 return;
             }
             if(hudEditor!=null)hudEditor.StartPreview();
@@ -169,7 +170,7 @@ namespace KeyWindow
         {
             if(Returning || CheckingReturn || busy || !Enabled || Disposing || IsDisposed)return;
             if(hudEditor!=null){
-                SetWindowPos(hudEditor.Handle,IntPtr.Zero,0,0,0,0,0x213); // Raise without activation.
+                hudEditor.RaiseWithoutActivation();
                 return;
             }
             // Independent of the schedule editors and the helper's minimized state.

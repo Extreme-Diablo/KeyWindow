@@ -64,12 +64,9 @@ namespace KeyWindow
                     regions = null;
                     if (!disposed && owner.Visible && !owner.Disposing) report("화면 인식 테스트를 종료했습니다.");
                 };
-                if (Standalone)
-                {
-                    if (owner.WindowState == FormWindowState.Minimized) regions.PositionNearTray();
-                    regions.Show();
-                }
-                else regions.Show(owner);
+                if (Standalone && owner.WindowState == FormWindowState.Minimized) regions.PositionNearTray();
+                // Keep the preview in Alt+Tab. The owner's events still control its lifetime.
+                regions.Show();
             }
             timer.Start();
             Poll(this, EventArgs.Empty);
@@ -97,12 +94,12 @@ namespace KeyWindow
                 var captured = DateTimeOffset.Now.AddMilliseconds(stamp - Now);
                 bool center;
                 var hud = detector.Read(pixels, stride, width, height, out center);
-                Reading = scenes.Refine(hud, pixels, stride, width, height);
+                Reading = scenes.Refine(hud, pixels, stride, width, height, detector.BarOffsetY != 0);
                 Scene = scenes.MatchedRegions;
                 Diagrams = hud == HudReading.NoHud || hud == HudReading.BarMissing ?
                     new[] { new Diagram(false, width, height, pixels, stride),
                             new Diagram(true, width, height, pixels, stride) } :
-                    new[] { new Diagram(center, width, height, pixels, stride) };
+                    new[] { new Diagram(center, width, height, pixels, stride, detector.BarOffsetY) };
 
                 // The next TryRead unmaps this texture. Preserve exactly the
                 // displayed pixels, excluding row padding and preview markings.
@@ -117,7 +114,7 @@ namespace KeyWindow
                 var history = source == null ? new HudHistory(int.MaxValue) : source.History;
                 history.Record(stamp, hud, Reading, Diagrams.Length == 2 ? (bool?)null : center);
                 Snapshot = new HudSnapshot { Pixels = data, Width = width, Height = height,
-                    Captured = captured, History = history.Copy() };
+                    Captured = captured, History = history.Copy(), BarOffsetY = detector.BarOffsetY };
 
                 double zoom = Math.Min(1, Math.Min(736.0 / width, 414.0 / height));
                 Image = new Bitmap(Math.Max(1, (int)Math.Round(width * zoom)),
@@ -333,7 +330,7 @@ namespace KeyWindow
             internal readonly Rectangle[] Crops = new Rectangle[4];
             internal readonly int[][] Data = new int[4][];
 
-            internal Diagram(bool center, int width, int height, IntPtr pixels, int stride)
+            internal Diagram(bool center, int width, int height, IntPtr pixels, int stride, int barOffsetY = 0)
             {
                 Center = center;
                 Client = new Rectangle(0, 0, width, height);
@@ -345,8 +342,9 @@ namespace KeyWindow
                 Marks[0] = new Rectangle(1213, 7, 31, 12);
                 Marks[1] = new Rectangle(center ? 436 : 88, center ? 597 : 496, 22, 22);
                 Marks[2] = center ? new Rectangle(415, 647, 42, 26) : new Rectangle(68, 652, 50, 28);
-                Marks[3] = new Rectangle(x - 15, HudDetector.MountTop(center), 20, 20);
-                Marks[4] = new Rectangle(x - 13, y - 30, 239, 10);
+                int below = HudDetector.MountRadius(scale), above = below + (center ? 0 : 1);
+                Marks[3] = new Rectangle(x - 15, HudDetector.MountTop(center) - above, 20, 20 + above + below);
+                Marks[4] = new Rectangle(x - 13, y - 30 + barOffsetY, 239, 10);
                 for (int i = 0; i < 6; i++) Marks[i + 5] = new Rectangle(x + 42 * i - 14, y - 14, 28, 28);
                 for (int i = 0; i < Marks.Length; i++)
                 {
@@ -385,10 +383,6 @@ namespace KeyWindow
             int count;
 
             protected override bool ShowWithoutActivation { get { return true; } }
-            protected override CreateParams CreateParams
-            {
-                get { var cp = base.CreateParams; cp.ExStyle |= 0x08000000; return cp; }
-            }
 
             internal Regions(Surface parent)
             {
@@ -396,7 +390,8 @@ namespace KeyWindow
                 helper = parent as MainForm;
                 Name = "HudPreviewWindow";
                 Text = "화면 인식 테스트 · KeyWindow";
-                ShowInTaskbar = MinimizeBox = false;
+                ShowInTaskbar = true;
+                MinimizeBox = false;
                 Rectangle work = Screen.FromControl(parent).WorkingArea;
                 FitScreen(796, 662, work);
                 StartPosition = FormStartPosition.Manual;

@@ -184,20 +184,12 @@ namespace KeyWindow
     internal sealed class UpdateResultForm : Surface
     {
         protected override bool ShowWithoutActivation { get { return true; } }
-        protected override CreateParams CreateParams
-        {
-            get{
-                var p=base.CreateParams;
-                p.ExStyle|=0x08000000; // WS_EX_NOACTIVATE
-                return p;
-            }
-        }
 
         internal UpdateResultForm(Version latest,Action<string> open)
         {
             bool available=latest>GitHubRelease.Current;
             Text="KeyWindow 업데이트 확인";
-            ShowInTaskbar=false;
+            ShowInTaskbar=true;
             MinimizeBox=false;
             FitScreen(380,available ? 194 : 158);
             PositionNearTray();

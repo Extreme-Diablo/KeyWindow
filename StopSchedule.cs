@@ -63,7 +63,7 @@ namespace KeyWindow
         internal StopTimeDialog(DateTime now)
         {
             Text="예약 중지";
-            ShowInTaskbar=false;
+            ShowInTaskbar=true;
             MinimizeBox=false;
             StartPosition=FormStartPosition.CenterParent;
             FitScreen(314,174);

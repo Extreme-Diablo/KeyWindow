@@ -102,6 +102,77 @@ namespace KeyWindow
                 }
         }
 
+        static void DrawRegion(Bitmap strip,Size size,bool center,int x,int y,Color[] pattern,int width)
+        {
+            double scale=size.Height/720.0, left=center ? size.Width*.5-640*scale : 0;
+            for(int row=0;row<strip.Height;row++){
+                int j=(int)Math.Floor((size.Height-strip.Height+row+.5)/scale)-y;
+                if(j<0 || j>=pattern.Length/width)continue;
+                for(int col=0;col<strip.Width;col++){
+                    int i=(int)Math.Floor((col+.5-left)/scale)-x;
+                    if(i>=0 && i<width)strip.SetPixel(col,row,pattern[j*width+i]);
+                }
+            }
+        }
+
+        static void ShiftedHud()
+        {
+            var detector=new HudDetector();
+            using(var data=new BinaryReader(typeof(HudDetector).Assembly.GetManifestResourceStream("HudTemplates.bin")))
+            foreach(bool center in new[]{false,true}){
+                data.BaseStream.Position=4+2*(7*8+22*22+50*28+(center ? 239*10+22*22+42*26 : 0));
+                var stripe=new Color[2390];
+                for(int i=0;i<stripe.Length;i++){
+                    int v=Level(data);
+                    stripe[i]=Color.FromArgb(v,v,v);
+                }
+                if(!center)data.BaseStream.Position+=2*(22*22+42*26+239*10);
+                var badge=new Color[400];
+                for(int i=0;i<badge.Length;i++){
+                    int b=Level(data),g=Level(data),r=Level(data);
+                    badge[i]=Color.FromArgb(r,g,b);
+                }
+                foreach(var size in new[]{new Size(1280,720),new Size(1902,973)})
+                using(var strip=new Bitmap(size.Width,150)){
+                    double scale=size.Height/720.0;
+                    double left=center ? size.Width*.5-640*scale : 0;
+                    int sx=center ? 535 : 254, sy=center ? 669 : 670;
+                    foreach(int dy in new[]{-2,2,8,0}){
+                        using(var g=Graphics.FromImage(strip)){
+                            g.Clear(Color.Gray);
+                            g.FillRectangle(Brushes.OrangeRed,(float)(left+(sx-10)*scale),
+                                (float)(strip.Height+(sy-730)*scale),(float)(20*scale),(float)(20*scale));
+                        }
+                        DrawRegion(strip,size,center,sx-13,sy-30+dy,stripe,239);
+                        var pixels=strip.LockBits(new Rectangle(Point.Empty,strip.Size),ImageLockMode.ReadOnly,
+                            PixelFormat.Format32bppArgb);
+                        try{
+                            bool detected;
+                            var actual=detector.ReadStrip(pixels.Scan0,pixels.Stride,strip.Width,strip.Height,out detected,
+                                size.Width,size.Height);
+                            bool far=dy==8;
+                            Check(actual==(far ? HudReading.BarMissing : HudReading.Field) &&
+                                (far || detected==center) && detector.BarOffsetY==(far ? 0 : dy),
+                                "Stripe offset "+dy+" center="+center+" "+size+" detected="+actual+" offset="+detector.BarOffsetY);
+                        }finally{strip.UnlockBits(pixels);}
+                    }
+                    if(scale<=1)continue;
+                    // The same reference height is three units above the left
+                    // anchor and one above the center anchor on a windowed HUD.
+                    DrawRegion(strip,size,center,sx-15,636,badge,20);
+                    var mounted=strip.LockBits(new Rectangle(Point.Empty,strip.Size),ImageLockMode.ReadOnly,
+                        PixelFormat.Format32bppArgb);
+                    try{
+                        bool detected;
+                        var actual=detector.ReadStrip(mounted.Scan0,mounted.Stride,strip.Width,strip.Height,out detected,
+                            size.Width,size.Height);
+                        Check(actual==HudReading.Mounted && detected==center && detector.BarOffsetY==0,
+                            "Shifted mount overrides the colored skill on a scaled HUD, center="+center+" got "+actual);
+                    }finally{strip.UnlockBits(mounted);}
+                }
+            }
+        }
+
         static void MountPriority()
         {
             using(var strip=new Bitmap(1280,100))
@@ -254,6 +325,7 @@ namespace KeyWindow
                 Policy();
                 Freshness();
                 Detector();
+                ShiftedHud();
                 MountPriority();
                 PanelPriority();
                 Input();

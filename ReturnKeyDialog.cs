@@ -9,7 +9,7 @@ namespace KeyWindow
         internal ReturnKeyDialog(Keys current,bool verifyReturn=true,System.Func<Keys,bool> isStop=null,bool recognition=true)
         {
             Text="예약 중지 · 마을 귀환";
-            ShowInTaskbar=false;
+            ShowInTaskbar=true;
             MinimizeBox=false;
             StartPosition=FormStartPosition.CenterParent;
             FitScreen(356,248);

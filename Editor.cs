@@ -373,6 +373,7 @@ namespace KeyWindow
             this.conflict=conflict;
             slot=index;
             Text="연속 키 "+index+" 편집";
+            ShowInTaskbar=true;
             FitScreen(460,464);
             StartPosition=FormStartPosition.CenterParent;
             Caption(this,"실행 키",16,13,75,28,Ink,14,true);

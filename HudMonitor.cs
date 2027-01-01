@@ -251,7 +251,7 @@ namespace KeyWindow
                                 stamp>last && Now-stamp<feed.MaxAgeMs){
                                 bool detectedCenter;
                                 HudReading hud=detector.Read(pixels,stride,width,height,out detectedCenter);
-                                HudReading reading=scenes.Refine(hud,pixels,stride,width,height);
+                                HudReading reading=scenes.Refine(hud,pixels,stride,width,height,detector.BarOffsetY!=0);
                                 lock(feed)feed.Publish(reading,stamp,detectedCenter,hud);
                                 last=stamp;
                             }

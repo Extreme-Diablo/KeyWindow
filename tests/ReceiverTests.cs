@@ -268,9 +268,12 @@ namespace KeyWindow
         }
         static ReceiverForm OpenReceiver(MainForm form,Target game)
         {
+            var front=Target.GetForegroundWindow();
             typeof(MainForm).GetMethod("ShowReceiver",Hidden).Invoke(form,new object[]{null,EventArgs.Empty});
             var receiver=Get<ReceiverForm>(form,"receiver");
             if(receiver==null)throw new Exception("No private receiver");
+            Expect(receiver.Visible && receiver.ShowInTaskbar && receiver.Owner==null && !receiver.ContainsFocus &&
+                Target.GetForegroundWindow()==front,"The key test opens independently without taking foreground focus");
             receiver.Hide();
             var demo=Get<Target>(form,"target");
             Expect(!form.Visible && !demo.Foreground && demo.Demo && demo.Window==receiver.Handle &&

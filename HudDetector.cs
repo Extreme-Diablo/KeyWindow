@@ -83,6 +83,7 @@ namespace KeyWindow
         readonly Layout left, middle;
         readonly Template clock, horse, empty, mountFifth, mountSixth;
         readonly Template[] cooldown = new Template[12];
+        internal int BarOffsetY { get; private set; }
 
         internal HudDetector()
         {
@@ -164,6 +165,7 @@ namespace KeyWindow
 
         HudReading Classify(Frame f, bool strip, bool? fixedLayout, out bool center)
         {
+            BarOffsetY = 0;
             center = fixedLayout ?? true;
             if (!Valid(f)) return HudReading.NoHud;
             if (!strip && !ClockVisible(f)) return HudReading.NoHud;
@@ -189,15 +191,35 @@ namespace KeyWindow
                     center = !center;
                     return HudReading.Mounted;
                 }
-                return HudReading.BarMissing;
+                // At fractional UI scales the narrow stripe can move relative to
+                // the slots. Only retry the selected HUD after the mount checks.
+                int dy;
+                if (NearbyBar(f, layout, out dy) < .80) return HudReading.BarMissing;
+                BarOffsetY = dy;
             }
             return Skills(f, layout);
         }
 
-        double BarScore(Frame f, Layout layout)
+        double BarScore(Frame f, Layout layout, int dy = 0)
         {
-            if (!Sample(f, layout, layout.SlotX - 13, layout.SlotY - 30, 239, 10)) return -2;
+            if (!Sample(f, layout, layout.SlotX - 13, layout.SlotY - 30 + dy, 239, 10)) return -2;
             return layout.Bar.Score(gray, 239);
+        }
+
+        double NearbyBar(Frame f, Layout layout, out int bestY)
+        {
+            // Offsets are in the same 720-high coordinates as the template.
+            double best = -2;
+            bestY = 0;
+            for (int dy = -2; dy <= 2; dy++)
+            {
+                if (dy == 0) continue;
+                double score = BarScore(f, layout, dy);
+                if (score <= best) continue;
+                best = score;
+                bestY = dy;
+            }
+            return best;
         }
 
         bool LowerVisible(Frame f, Layout layout, bool bar)
@@ -226,32 +248,37 @@ namespace KeyWindow
         // their bars. These are 720-unit coordinates, scaled by Sample and the preview.
         internal static int MountTop(bool center) { return center ? 637 : 639; }
 
-        bool Mounted(Frame f, Layout layout)
+        // A mounted bar can still have both a stripe and colored skills. Match
+        // the badge first. The left layout also uses the row above its anchor.
+        internal static int MountRadius(double scale) { return scale > 1 ? 2 : 0; }
+
+        bool Mounted(Frame f, Layout layout, Peak detail = null)
         {
             int x = layout.SlotX - 15, y = MountTop(layout.Center);
-            if (MountAt(f, layout, x, y)) return true;
-            // Mounted bars can still pass the stripe and contain colored slots.
-            // Check the badge before interpreting either as a playable skill.
-            if (f.Scale <= 1) return false;
-            for (int dy = -1; dy <= 1; dy++)
-                for (int dx = -1; dx <= 1; dx++)
-                    if ((dx != 0 || dy != 0) && MountAt(f, layout, x + dx * .5, y + dy * .5)) return true;
+            int below = MountRadius(f.Scale), above = below + (layout.Center ? 0 : 1);
+            int half = below == 0 ? 0 : 1;
+            // Reuse each sampled block for all integer row shifts. At larger
+            // scales a second grid covers the half-row positions in between.
+            for (int phase = 0; phase <= half; phase++)
+                for (int i = -half; i <= half; i++)
+                {
+                    double dx = i * .5, dy = phase * .5 - above;
+                    int rows = above + below - phase;
+                    if (!SampleMount(f, layout, x + dx, y + dy, 20 + rows)) continue;
+                    for (int j = 0; j <= rows; j++)
+                    {
+                        double score = horse.Score(gray, 60, j * 60);
+                        if (detail != null) detail.Add(score, dx, dy + j);
+                        else if (score >= .80) return true;
+                    }
+                }
             return false;
         }
 
-        bool MountAt(Frame f, Layout layout, double x, double y)
+        bool SampleMount(Frame f, Layout layout, double x, double y, int height)
         {
-            int extra = layout.Center ? 0 : 1;
-            return SampleMount(f, layout, x, y) && (horse.Score(gray, 60, 60 * extra) >= .80 ||
-                (extra != 0 && horse.Score(gray, 60) >= .80));
-        }
-
-        bool SampleMount(Frame f, Layout layout, double x, double y)
-        {
-            // Keep the previous left reference one row above in the same read.
-            int extra = layout.Center ? 0 : 1;
-            if (!Sample(f, layout, x, y - extra, 20, 20 + extra)) return false;
-            for (int i = 0; i < 20 * (20 + extra); i++)
+            if (!Sample(f, layout, x, y, 20, height)) return false;
+            for (int i = 0; i < 20 * height; i++)
             {
                 gray[3 * i] = packed[i] & 255;
                 gray[3 * i + 1] = (packed[i] >> 8) & 255;
@@ -521,21 +548,17 @@ namespace KeyWindow
         object MeasureLayout(Frame f, Layout layout)
         {
             double bar = BarScore(f, layout);
+            int dyBar;
+            var stripe = new Peak();
+            stripe.Add(bar, 0, 0);
+            double nearby = NearbyBar(f, layout, out dyBar);
+            stripe.Add(nearby, 0, dyBar);
             var potion = new Peak();
             var ornament = new Peak();
             var badge = new Peak();
             if (SamplePotion(f, layout)) potion.Search(layout.Potion, mean, 34, 6, 6, 2, 2);
             if (SampleOrnament(f, layout)) ornament.Search(layout.Ornament, gray, layout.Ornament.Width + 4, 2, 2, 2, 2);
-            int radius = f.Scale > 1 ? 1 : 0;
-            int x = layout.SlotX - 15, y = MountTop(layout.Center);
-            for (int j = -radius; j <= radius; j++)
-                for (int i = -radius; i <= radius; i++)
-                {
-                    double dx = .5 * i, dy = .5 * j;
-                    if (!SampleMount(f, layout, x + dx, y + dy)) continue;
-                    badge.Add(horse.Score(gray, 60, layout.Center ? 0 : 60), dx, dy);
-                    if (!layout.Center) badge.Add(horse.Score(gray, 60), dx, dy - 1);
-                }
+            Mounted(f, layout, badge);
             // All arrays retain slot order, including nulls for unavailable samples.
             var emptyScores = new double?[6];
             var colorPixels = new int?[6];
@@ -562,7 +585,7 @@ namespace KeyWindow
             double fifth = MountControl(f, layout, 4, mountFifth);
             double sixth = MountControl(f, layout, 5, mountSixth);
             return new {
-                bar = ScoreValue(bar), potion = potion.Values(), ornament = ornament.Values(),
+                bar = ScoreValue(bar), barPeak = stripe.Values(), potion = potion.Values(), ornament = ornament.Values(),
                 lower = potion.Score >= .90 || (bar >= .60 && ornament.Score >= .90),
                 mount = badge.Values(), mountIcons = new[] { ScoreValue(fifth), ScoreValue(sixth) },
                 transition = transition && fifth >= .90 && sixth >= .90,

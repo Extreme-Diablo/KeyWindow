@@ -72,6 +72,13 @@ namespace KeyWindow
         // Scale only the helper's design coordinates. Game coordinates stay in physical pixels.
         const float LayoutScale=0.90f;
         internal static int Px(int size){return (int)Math.Round(size*LayoutScale);}
+        [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr window,IntPtr after,int x,int y,int width,int height,uint flags);
+        internal void RaiseWithoutActivation()
+        {
+            // Reopening a tool must not redirect game input or leave it permanently on top.
+            const uint noSize=1,noMove=2,noActivate=0x10,noOwnerZOrder=0x200;
+            SetWindowPos(Handle,IntPtr.Zero,0,0,0,0,noSize|noMove|noActivate|noOwnerZOrder);
+        }
         internal void PositionNearTray()
         {
             var area=Screen.FromPoint(Cursor.Position).WorkingArea;
@@ -151,6 +158,7 @@ namespace KeyWindow
         public ReceiverForm()
         {
             Text="테스트";
+            ShowInTaskbar=true;
             FitScreen(480,462);
             Caption(this,"누르고 있는 키",18,12,210,25,Muted,14,true);
             count=Caption(this,"누름  0회",244,12,218,25,Ink,15,true);
@@ -1136,7 +1144,8 @@ namespace KeyWindow
                 int x=Right+8;
                 if(x+receiver.Width>area.Right)x=Math.Max(area.Left,Left-receiver.Width-8);
                 receiver.Location=new Point(x,Math.Max(area.Top,Math.Min(Top,area.Bottom-receiver.Height)));
-                receiver.Show(this);
+                // Keep this receiver selectable even while the helper is minimized.
+                receiver.Show();
                 target=Target.ForTest(receiver.Handle);
                 receiver.FormClosing+=TestClosing;
                 activity.Write("창 지정","테스트 창 열기 · "+TargetInfo());

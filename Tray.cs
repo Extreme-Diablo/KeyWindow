@@ -77,9 +77,12 @@ namespace KeyWindow
         internal override void RefreshTheme()
         {
             base.RefreshTheme();
-            if(diagnostics!=null && diagnostics.Owner==null)diagnostics.RefreshTheme();
+            if(receiver!=null && !receiver.IsDisposed)receiver.RefreshTheme();
+            if(diagnostics!=null)diagnostics.RefreshTheme();
             if(hudEditor!=null)hudEditor.RefreshTheme();
             if(trayPreview!=null && trayPreview.Window!=null)trayPreview.Window.RefreshTheme();
+            if(hudEditor!=null && hudEditor.Preview!=trayPreview && hudEditor.Preview.Window!=null)
+                hudEditor.Preview.Window.RefreshTheme();
             if(scheduleEditor!=null && !scheduleEditor.Modal)scheduleEditor.RefreshTheme();
             if(updateResult==null)return;
             try{updateResult.RefreshTheme();}
