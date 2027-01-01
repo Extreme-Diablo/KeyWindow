@@ -14,7 +14,9 @@ namespace KeyWindow
         readonly ActionControl ok;
         bool returning;
         internal HudSettings Settings { get; private set; }
+        internal Func<HudSnapshot.InputState> InputStatus { get; set; }
         internal string PreviewStatus { get { return preview.CurrentStatus; } }
+        internal HudPreview Preview { get { return preview; } }
 
         static OptionCheck Option(Control parent,string text,int x,int y,int width,bool value)
         {
@@ -23,7 +25,7 @@ namespace KeyWindow
             return control;
         }
 
-        internal HudSettingsDialog(HudSettings current,Func<Target> select)
+        internal HudSettingsDialog(HudSettings current,Func<Target> select,HudPreview shared=null)
         {
             Text="화면 인식 설정";
             ShowInTaskbar=false;
@@ -60,13 +62,10 @@ namespace KeyWindow
             Caption(timing,"회",385,23,32,28,Muted,13);
             Caption(timing,"일시정지·중지는 연속 확인 후 적용하고 사냥터는 바로 인식합니다.",16,54,406,25,Muted,12);
 
-            ActionButton(this,"인식 테스트",16,478,144,34,delegate{
-                int ms,count;
-                preview.Start(ValidTiming(out ms,out count) ? ms : Settings.IntervalMs);
-            });
+            ActionButton(this,"인식 테스트",16,478,144,34,delegate{StartPreview();});
             Caption(this,"실시간 게임 화면과 인식 영역을 확인합니다.",172,478,277,34,Ink,13);
             result=Caption(this,"인식 주기 100~1000 ms  ·  확정 횟수 1~5회",18,515,430,41,Muted,13);
-            preview=new HudPreview(this,select,text=>Message(text,Ink));
+            preview=shared ?? new HudPreview(this,select,text=>Message(text,Ink));
             ok=ActionButton(this,"확인",270,559,85,34,Save);
             ok.SetColors(Primary,OnColor);
             AcceptButton=ok;
@@ -86,6 +85,12 @@ namespace KeyWindow
             enabled.CheckedChanged+=changed;
             resume.CheckedChanged+=changed;
             changed(this,EventArgs.Empty);
+        }
+
+        internal void StartPreview()
+        {
+            int ms,count;
+            preview.Start(ValidTiming(out ms,out count) ? ms : Settings.IntervalMs);
         }
 
         // A portal can start while the modeless preview is open. Keep its
@@ -132,6 +137,33 @@ namespace KeyWindow
     internal sealed partial class MainForm
     {
         HudSettingsDialog hudEditor;
+        HudPreview trayPreview;
+
+        void OpenHudPreview()
+        {
+            if(busy || !Enabled || Disposing || IsDisposed)return;
+            if(hudEditor==null && trayPreview==null)trayPreview=new HudPreview(this,()=>target,delegate{});
+            var preview=hudEditor!=null ? hudEditor.Preview : trayPreview;
+            if(preview.Window!=null){
+                SetWindowPos(preview.Window.Handle,IntPtr.Zero,0,0,0,0,0x213);
+                return;
+            }
+            if(hudEditor!=null)hudEditor.StartPreview();
+            else preview.Start(hudSettings.IntervalMs);
+        }
+
+        // Observe the input monitor without consuming a decision or opening
+        // another capture. It runs independently from the test preview.
+        internal HudSnapshot.InputState PreviewInputStatus()
+        {
+            var monitor=Active ? engine.HudSource : CheckingReturn ? returnCheck.Monitor : null;
+            return new HudSnapshot.InputState{
+                foreground=target!=null && target.Foreground, running=Active, paused=Active && paused,
+                sequenceOnly=Active && engine.SequenceOnly, status=TrayState(), monitoring=monitor!=null,
+                History=monitor!=null ? monitor.Recent() : null,
+                block=Active ? engine.HudBlock : null
+            };
+        }
 
         void EditHudSettings()
         {
@@ -141,7 +173,8 @@ namespace KeyWindow
                 return;
             }
             // Independent of the schedule editors and the helper's minimized state.
-            var dialog=new HudSettingsDialog(hudSettings,()=>target);
+            var shared=trayPreview!=null && trayPreview.Window!=null ? trayPreview : null;
+            var dialog=new HudSettingsDialog(hudSettings,()=>target,shared){InputStatus=PreviewInputStatus};
             hudEditor=dialog;
             try{
                 dialog.SetReturning(ProtectingReturn);
@@ -156,6 +189,8 @@ namespace KeyWindow
                     hudEditor=null;
                     if(!Disposing && !IsDisposed && dialog.DialogResult==DialogResult.OK)
                         ApplyHudSettings(dialog.Settings);
+                    if(!Disposing && !IsDisposed && shared!=null && shared.Window!=null)
+                        shared.Start(hudSettings.IntervalMs);
                 };
                 dialog.Show();
             }catch{

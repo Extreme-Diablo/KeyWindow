@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Runtime.InteropServices;
 
@@ -154,12 +155,17 @@ namespace KeyWindow
             return Classify(new Frame(pixels, stride, width, height, clientWidth, clientHeight), true, null, out center);
         }
 
+        static bool Valid(Frame f)
+        {
+            return f.Pixels != IntPtr.Zero && f.Width > 0 && f.Height > 0 &&
+                Math.Abs((long)f.Stride) >= 4L * f.Width && Math.Abs((long)f.Stride) * f.Height <= int.MaxValue &&
+                f.Scale > 0;
+        }
+
         HudReading Classify(Frame f, bool strip, bool? fixedLayout, out bool center)
         {
             center = fixedLayout ?? true;
-            if (f.Pixels == IntPtr.Zero || f.Width <= 0 || f.Height <= 0 ||
-                Math.Abs((long)f.Stride) < 4L * f.Width || Math.Abs((long)f.Stride) * f.Height > int.MaxValue ||
-                f.Scale <= 0) return HudReading.NoHud;
+            if (!Valid(f)) return HudReading.NoHud;
             if (!strip && !ClockVisible(f)) return HudReading.NoHud;
 
             double leftBar = fixedLayout == true ? -2 : BarScore(f, left);
@@ -196,17 +202,24 @@ namespace KeyWindow
 
         bool LowerVisible(Frame f, Layout layout, bool bar)
         {
+            if (SamplePotion(f, layout) && layout.Potion.Match(mean, 34, 6, 6, 2, .90)) return true;
+            return bar && SampleOrnament(f, layout) && layout.Ornament.Match(gray, layout.Ornament.Width + 4, 2, 2, 2, .90);
+        }
+
+        bool SamplePotion(Frame f, Layout layout)
+        {
             // Six pixels leave two for the search and four for the blur kernel.
             bool c = layout.Center;
-            if (Sample(f, layout, (c ? 436 : 88) - 6, (c ? 597 : 496) - 6, 34, 34))
-            {
-                Blur(gray, mean, 34, 34, 1);
-                if (layout.Potion.Match(mean, 34, 6, 6, 2, .90)) return true;
-            }
-            Template ornament = layout.Ornament;
-            int pitch = ornament.Width + 4;
-            return bar && Sample(f, layout, (c ? 415 : 68) - 2, (c ? 647 : 652) - 2,
-                pitch, ornament.Height + 4) && ornament.Match(gray, pitch, 2, 2, 2, .90);
+            if (!Sample(f, layout, (c ? 436 : 88) - 6, (c ? 597 : 496) - 6, 34, 34)) return false;
+            Blur(gray, mean, 34, 34, 1);
+            return true;
+        }
+
+        bool SampleOrnament(Frame f, Layout layout)
+        {
+            bool c = layout.Center;
+            return Sample(f, layout, (c ? 415 : 68) - 2, (c ? 647 : 652) - 2,
+                layout.Ornament.Width + 4, layout.Ornament.Height + 4);
         }
 
         // The left and center mount badges sit at different heights relative to
@@ -228,6 +241,13 @@ namespace KeyWindow
 
         bool MountAt(Frame f, Layout layout, double x, double y)
         {
+            int extra = layout.Center ? 0 : 1;
+            return SampleMount(f, layout, x, y) && (horse.Score(gray, 60, 60 * extra) >= .80 ||
+                (extra != 0 && horse.Score(gray, 60) >= .80));
+        }
+
+        bool SampleMount(Frame f, Layout layout, double x, double y)
+        {
             // Keep the previous left reference one row above in the same read.
             int extra = layout.Center ? 0 : 1;
             if (!Sample(f, layout, x, y - extra, 20, 20 + extra)) return false;
@@ -237,8 +257,7 @@ namespace KeyWindow
                 gray[3 * i + 1] = (packed[i] >> 8) & 255;
                 gray[3 * i + 2] = (packed[i] >> 16) & 255;
             }
-            return horse.Score(gray, 60, 60 * extra) >= .80 ||
-                (extra != 0 && horse.Score(gray, 60) >= .80);
+            return true;
         }
 
         bool SampleSlot(Frame f, Layout layout, int slot)
@@ -246,11 +265,23 @@ namespace KeyWindow
             return Sample(f, layout, layout.SlotX + 42 * slot - 14, layout.SlotY - 14, 28, 28);
         }
 
-        bool MountControl(Frame f, Layout layout, int slot, Template icon)
+        double MountControl(Frame f, Layout layout, int slot, Template icon)
         {
-            if (!SampleSlot(f, layout, slot)) return false;
+            if (!SampleSlot(f, layout, slot)) return -2;
             Blur(gray, mean, 28, 28, 1);
-            return icon.Score(mean, 28, 4 * 28 + 4) >= .90;
+            return icon.Score(mean, 28, 4 * 28 + 4);
+        }
+
+        int SlotColors()
+        {
+            int colored = 0;
+            for (int i = 0; i < 28 * 28; i++)
+            {
+                int b = packed[i] & 255, g = (packed[i] >> 8) & 255, r = (packed[i] >> 16) & 255;
+                if (Math.Max(b, Math.Max(g, r)) - Math.Min(b, Math.Min(g, r)) >= 35) colored++;
+                gray[i] = .114 * b + .587 * g + .299 * r;
+            }
+            return colored;
         }
 
         HudReading Skills(Frame f, Layout layout)
@@ -263,19 +294,13 @@ namespace KeyWindow
                 if (!SampleSlot(f, layout, slot)) return HudReading.NoHud;
                 if (empty.Score(gray, 28) >= .90) continue;
                 equipped++;
-                int colored = 0;
-                for (int i = 0; i < area; i++)
-                {
-                    int b = packed[i] & 255, g = (packed[i] >> 8) & 255, r = (packed[i] >> 16) & 255;
-                    if (Math.Max(b, Math.Max(g, r)) - Math.Min(b, Math.Min(g, r)) >= 35) colored++;
-                    gray[i] = .114 * b + .587 * g + .299 * r;
-                }
+                int colored = SlotColors();
                 if (colored * 5 >= area)
                 {
                     // During mounting the badge may lag the bar. Only override color
                     // for three empty slots, a colored fourth and both mount controls.
-                    if (slot == 3 && equipped == 1 && MountControl(f, layout, 4, mountFifth) &&
-                        MountControl(f, layout, 5, mountSixth))
+                    if (slot == 3 && equipped == 1 && MountControl(f, layout, 4, mountFifth) >= .90 &&
+                        MountControl(f, layout, 5, mountSixth) >= .90)
                         return HudReading.Mounted;
                     return HudReading.Field;
                 }
@@ -384,6 +409,15 @@ namespace KeyWindow
 
         bool ClockVisible(Frame f)
         {
+            if (!SampleClock(f)) return false;
+            for (int j = 0; j <= 16; j++)
+                for (int i = 0; i <= 96; i++)
+                    if (clock.Score(grid, 121, j * 121 + i, 4) >= .80) return true;
+            return false;
+        }
+
+        bool SampleClock(Frame f)
+        {
             // Normalize contrast in native pixels before resampling the Korean clock.
             double sigma = .75 * f.Scale;
             int radius = (int)Math.Round(8 * sigma + 1) / 2;
@@ -428,10 +462,112 @@ namespace KeyWindow
                     grid[j * 121 + i] = (a * (32 - fy) + b * fy) / 1024;
                 }
             }
-            for (int j = 0; j <= 16; j++)
-                for (int i = 0; i <= 96; i++)
-                    if (clock.Score(grid, 121, j * 121 + i, 4) >= .80) return true;
-            return false;
+            return true;
+        }
+
+        // Report only. Keep the live detector's first-hit searches short. On a saved
+        // frame we can also measure rejected layouts and slots after the first hit.
+        sealed class Peak
+        {
+            internal double Score = -2;
+            double dx, dy;
+            int pattern;
+
+            internal void Add(double score, double x, double y, int index = 0)
+            {
+                if (score <= Score) return;
+                Score = score;
+                dx = x;
+                dy = y;
+                pattern = index;
+            }
+
+            internal void Search(Template template, double[] samples, int pitch, int x, int y,
+                int rx, int ry, int step = 1, int index = 0)
+            {
+                for (int j = -ry; j <= ry; j++)
+                    for (int i = -rx; i <= rx; i++)
+                        Add(template.Score(samples, pitch, (y + j) * pitch + x + i, step),
+                            (double)i / step, (double)j / step, index);
+            }
+
+            internal double[] Values()
+            {
+                if (Score == -2) return null;
+                return pattern == 0 ? new[] { Math.Round(Score, 6), dx, dy } :
+                    new[] { Math.Round(Score, 6), dx, dy, pattern };
+            }
+        }
+
+        static double? ScoreValue(double score)
+        {
+            return score == -2 ? (double?)null : Math.Round(score, 6);
+        }
+
+        // Saved-frame diagnostics only. Keep the actual decision from the
+        // preview, and separately measure all candidates for comparison.
+        internal void MeasureFrame(IntPtr pixels, int stride, int width, int height, Dictionary<string, object> fields)
+        {
+            Frame f = new Frame(pixels, stride, width, height, width, height);
+            if (!Valid(f)) throw new InvalidDataException("게임 화면 크기를 확인하세요.");
+            var clockPeak = new Peak();
+            if (SampleClock(f)) clockPeak.Search(clock, grid, 121, 48, 8, 48, 8, 4);
+            fields["scale"] = Math.Round(f.Scale, 6);
+            fields["clock"] = clockPeak.Values();
+            fields["left"] = MeasureLayout(f, left);
+            fields["center"] = MeasureLayout(f, middle);
+        }
+
+        object MeasureLayout(Frame f, Layout layout)
+        {
+            double bar = BarScore(f, layout);
+            var potion = new Peak();
+            var ornament = new Peak();
+            var badge = new Peak();
+            if (SamplePotion(f, layout)) potion.Search(layout.Potion, mean, 34, 6, 6, 2, 2);
+            if (SampleOrnament(f, layout)) ornament.Search(layout.Ornament, gray, layout.Ornament.Width + 4, 2, 2, 2, 2);
+            int radius = f.Scale > 1 ? 1 : 0;
+            int x = layout.SlotX - 15, y = MountTop(layout.Center);
+            for (int j = -radius; j <= radius; j++)
+                for (int i = -radius; i <= radius; i++)
+                {
+                    double dx = .5 * i, dy = .5 * j;
+                    if (!SampleMount(f, layout, x + dx, y + dy)) continue;
+                    badge.Add(horse.Score(gray, 60, layout.Center ? 0 : 60), dx, dy);
+                    if (!layout.Center) badge.Add(horse.Score(gray, 60), dx, dy - 1);
+                }
+            // All arrays retain slot order, including nulls for unavailable samples.
+            var emptyScores = new double?[6];
+            var colorPixels = new int?[6];
+            var timers = new double[6][];
+            bool transition = true;
+            for (int slot = 0; slot < 6; slot++)
+            {
+                if (!SampleSlot(f, layout, slot))
+                {
+                    transition = false;
+                    continue;
+                }
+                double vacant = empty.Score(gray, 28);
+                int colors = SlotColors();
+                var timer = new Peak();
+                for (int k = 0; k < cooldown.Length; k++)
+                    timer.Search(cooldown[k], gray, 28, 6, 9, 1, 1, 1, k + 1);
+                emptyScores[slot] = ScoreValue(vacant);
+                colorPixels[slot] = colors;
+                timers[slot] = timer.Values();
+                if (slot < 3) transition &= vacant >= .90;
+                if (slot == 3) transition &= vacant < .90 && colors * 5 >= 784;
+            }
+            double fifth = MountControl(f, layout, 4, mountFifth);
+            double sixth = MountControl(f, layout, 5, mountSixth);
+            return new {
+                bar = ScoreValue(bar), potion = potion.Values(), ornament = ornament.Values(),
+                lower = potion.Score >= .90 || (bar >= .60 && ornament.Score >= .90),
+                mount = badge.Values(), mountIcons = new[] { ScoreValue(fifth), ScoreValue(sixth) },
+                transition = transition && fifth >= .90 && sixth >= .90,
+                empty = emptyScores, colorPixels, cooldown = timers
+            };
         }
     }
 }

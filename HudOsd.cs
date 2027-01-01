@@ -31,7 +31,7 @@ namespace KeyWindow
         // grace period or key routing. Only an idle, foreground game needs a reader.
         string OsdText()
         {
-            string preview=hudEditor==null ? null : hudEditor.PreviewStatus;
+            string preview=hudEditor!=null ? hudEditor.PreviewStatus : trayPreview!=null ? trayPreview.CurrentStatus : null;
             if(Active || Returning || CheckingReturn || preview!=null)ReleaseIdleHud();
             if(Returning)return "예약 중지  ·  귀환 키 전송 중";
             if(CheckingReturn){

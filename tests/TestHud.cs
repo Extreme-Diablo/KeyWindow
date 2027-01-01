@@ -20,6 +20,12 @@ namespace KeyWindow
             return !Closed && Reading.HasValue;
         }
 
+        public HudHistory.Frame[] Recent()
+        {
+            if(Closed || !Reading.HasValue)return null;
+            return new[]{new HudHistory.Frame{Stamp=Stamp,Hud=Reading.Value,Reading=Reading.Value,Center=Center,Consecutive=1}};
+        }
+
         public string BlockReason(out bool? center)
         {
             if(Closed)throw new ObjectDisposedException("TestHud");

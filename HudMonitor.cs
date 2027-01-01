@@ -6,11 +6,59 @@ namespace KeyWindow
 {
     internal enum HudAction { None, Pause, Stop }
 
+    // Owned by a single capture session. Copies contain only values, never pixels.
+    internal sealed class HudHistory
+    {
+        internal struct Frame
+        {
+            internal long Stamp;
+            internal HudReading Hud, Reading;
+            internal bool? Center;
+            internal int Consecutive;
+            internal string Layout { get { return Center.HasValue ? (Center.Value ? "center" : "left") : null; } }
+        }
+
+        readonly Frame[] frames = new Frame[5];
+        readonly int maxAge;
+        int count;
+
+        internal HudHistory(int maxAgeMs) { maxAge = maxAgeMs; }
+        internal void Clear() { count = 0; }
+
+        internal void Record(long stamp, HudReading hud, HudReading reading, bool? center, int? confirmed = null)
+        {
+            int run = 1;
+            if (count != 0)
+            {
+                var last = frames[count - 1];
+                if (stamp <= last.Stamp) return;
+                if (stamp - last.Stamp >= maxAge) Clear();
+                else if (last.Reading == reading && (!last.Center.HasValue || !center.HasValue || last.Center == center))
+                    run = last.Consecutive + 1;
+            }
+            if (count == frames.Length)
+            {
+                count--;
+                Array.Copy(frames, 1, frames, 0, count);
+            }
+            frames[count++] = new Frame { Stamp = stamp, Hud = hud, Reading = reading, Center = center,
+                Consecutive = confirmed ?? run };
+        }
+
+        internal Frame[] Copy()
+        {
+            var copy = new Frame[count];
+            Array.Copy(frames, copy, count);
+            return copy;
+        }
+    }
+
     // A frame must be recent even when its classification would allow a longer grace.
     internal sealed class HudFeed
     {
         internal readonly int MaxAgeMs;
         readonly HudSettings settings;
+        readonly HudHistory history;
         readonly HudPolicy policy=new HudPolicy();
         long? stamp;
         HudReading latest;
@@ -24,9 +72,16 @@ namespace KeyWindow
         {
             this.settings=settings;
             MaxAgeMs=Math.Max(1000,settings.IntervalMs*3);
+            history=new HudHistory(MaxAgeMs);
         }
 
         internal void Reset(string message)
+        {
+            history.Clear();
+            ResetDecision(message);
+        }
+
+        void ResetDecision(string message)
         {
             policy.Update(HudReading.NoHud,0);
             stamp=null;
@@ -37,18 +92,21 @@ namespace KeyWindow
             reason=message;
         }
 
-        internal void Publish(HudReading reading,long frameMs,bool center)
+        internal void Publish(HudReading reading,long frameMs,bool center,HudReading? hud=null)
         {
             if(stamp.HasValue && frameMs<=stamp.Value)return;
             bool? side=reading==HudReading.Field || reading==HudReading.Town || reading==HudReading.Empty ||
                 reading==HudReading.Mounted || reading==HudReading.Uncertain ? (bool?)center : null;
             if(stamp.HasValue && (frameMs-stamp.Value>=MaxAgeMs ||
-                (side.HasValue && Center.HasValue && side!=Center)))Reset("게임 화면 확인 중");
+                (side.HasValue && Center.HasValue && side!=Center)))ResetDecision("게임 화면 확인 중");
             CheckGrace(frameMs);
             consecutive=stamp.HasValue && latest==reading ? Math.Min(consecutive+1,settings.Confirmations) : 1;
             Center=side;
             stamp=frameMs;
             latest=reading;
+            var raw=hud ?? reading;
+            history.Record(frameMs,raw,reading,
+                raw==HudReading.NoHud || raw==HudReading.BarMissing ? (bool?)null : center,consecutive);
             // Stop and explicit-resume pauses are latched until the input loop
             // consumes them and closes the monitor. Observation still gets raw samples.
             if(Action!=HudAction.None)return;
@@ -74,6 +132,13 @@ namespace KeyWindow
             return stamp.HasValue && frameMs-nowMs<=50 && nowMs-frameMs<MaxAgeMs;
         }
 
+        internal HudHistory.Frame[] Recent(long nowMs)
+        {
+            HudReading reading;
+            long frameMs;
+            return TryLatest(nowMs,out reading,out frameMs) ? history.Copy() : null;
+        }
+
         void CheckGrace(long nowMs)
         {
             if(!settings.AutoResume && Action==HudAction.None && policy.GraceExpired(nowMs))
@@ -97,6 +162,7 @@ namespace KeyWindow
         string CurrentStatus { get; }
         HudAction Action { get; }
         bool TryLatest(out HudReading reading,out long stamp);
+        HudHistory.Frame[] Recent();
     }
 
     // The MTA thread exclusively owns WGC and its mapped pixels. The input loop reads
@@ -140,6 +206,11 @@ namespace KeyWindow
             lock(feed)return feed.TryLatest(Now,out reading,out stamp);
         }
 
+        public HudHistory.Frame[] Recent()
+        {
+            lock(feed)return feed.Recent(Now);
+        }
+
         public string BlockReason(out bool? detectedCenter)
         {
             lock(feed){
@@ -179,9 +250,9 @@ namespace KeyWindow
                             if(capture.TryRead(out pixels,out stride,out width,out height,out stamp) &&
                                 stamp>last && Now-stamp<feed.MaxAgeMs){
                                 bool detectedCenter;
-                                HudReading reading=detector.Read(pixels,stride,width,height,out detectedCenter);
-                                reading=scenes.Refine(reading,pixels,stride,width,height);
-                                lock(feed)feed.Publish(reading,stamp,detectedCenter);
+                                HudReading hud=detector.Read(pixels,stride,width,height,out detectedCenter);
+                                HudReading reading=scenes.Refine(hud,pixels,stride,width,height);
+                                lock(feed)feed.Publish(reading,stamp,detectedCenter,hud);
                                 last=stamp;
                             }
                             if(Now-last>=2*feed.MaxAgeMs)break;

@@ -138,10 +138,33 @@ namespace KeyWindow
                 Check(owned.IsDisposed && panel==Get<DiagnosticsForm>(form,"diagnostics") &&
                     panel.Owner==null && panel.Visible && !panel.ContainsFocus && minimized(),
                     "Repeated diagnostics replace a hidden owned panel without restoring or activating the helper");
+                var test=menu.Items.OfType<ToolStripMenuItem>().Single(i=>i.Text=="화면 인식 테스트");
+                test.PerformClick();
+                var preview=Get<HudPreview>(form,"trayPreview");
+                var view=preview.Window;
+                test.PerformClick();
+                Check(view==preview.Window && view.Owner==null && view.Visible && !view.ContainsFocus && minimized() &&
+                    view.Controls["HudSave"].Text=="상태저장" && Get<HudSettingsDialog>(form,"hudEditor")==null &&
+                    preview.CurrentStatus=="연결된 게임 창이 없습니다." && engine.FourHeld,
+                    "Direct tray preview opens once during input without showing settings or restoring the helper");
                 var settings=Get<ToolStripMenuItem>(form,"hudItem");
                 Check(settings.Enabled,"Screen settings are available in the tray during input");
                 settings.PerformClick();
                 var hud=Get<HudSettingsDialog>(form,"hudEditor");
+                hud.StartPreview();
+                Check(hud.Preview.Window==view && hud.Preview==preview && minimized(),
+                    "Settings reuse a preview opened from the tray");
+                hud.CancelButton.PerformClick();
+                Check(view.Visible && !view.IsDisposed && minimized(),"Closing settings keeps an independent tray preview");
+                view.Close();
+                Check(preview.Window==null && preview.CurrentStatus==null,"Closing the tray preview clears its status");
+                settings.PerformClick();
+                hud=Get<HudSettingsDialog>(form,"hudEditor");
+                test.PerformClick();
+                view=hud.Preview.Window;
+                test.PerformClick();
+                Check(view==hud.Preview.Window && view.Visible && preview.Window==null && minimized(),
+                    "Direct tray access reuses the test when settings were opened first");
                 Call(form,"RefreshTrayMenu",40L);
                 settings.PerformClick();
                 Check(hud.Visible && !hud.Modal && hud.Owner==null && !hud.ContainsFocus && minimized() &&
@@ -193,7 +216,8 @@ namespace KeyWindow
                 Check(!engine.Running && !engine.FourHeld && hud.Visible && editor.Visible && minimized(),
                     "Tray stop still reaches the running input while screen settings are open");
                 form.Dispose();
-                Check(hud.IsDisposed && editor.IsDisposed && panel.IsDisposed,"Closing the helper disposes detached tray windows");
+                Check(hud.IsDisposed && editor.IsDisposed && panel.IsDisposed && view.IsDisposed,
+                    "Closing the helper disposes detached tray windows and the preview");
             }
         }
         static void Problems()

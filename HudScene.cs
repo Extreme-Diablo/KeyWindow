@@ -10,6 +10,13 @@ namespace KeyWindow
     // One instance belongs to a single capture worker, like HudDetector.
     internal sealed class HudScene
     {
+        // Only the explicit save command requests an exhaustive search.
+        sealed class Measurement
+        {
+            internal bool Sampled, Passed;
+            internal double Best = -2;
+        }
+
         sealed class Feature
         {
             internal readonly int X, Y, Width, Height;
@@ -39,8 +46,9 @@ namespace KeyWindow
 
             // Compare the normalized luminance pattern, allowing +/-2 reference
             // units. Each weight represents a 2x2 block of the original feature.
-            internal bool Matches(double[] grid, int pitch, int positions)
+            internal bool Matches(double[] grid, int pitch, int positions, Measurement detail)
             {
+                if (detail != null) detail.Sampled = true;
                 for (int dy = 0; dy < positions; dy++)
                     for (int dx = 0; dx < positions; dx++)
                     {
@@ -58,7 +66,17 @@ namespace KeyWindow
                             }
                         }
                         double variance = squares - sum * sum / n;
-                        if (variance >= 64 * n && dot >= .80 * Math.Sqrt(variance)) return true;
+                        if (variance < 64 * n) continue;
+                        double norm = Math.Sqrt(variance);
+                        if (detail == null)
+                        {
+                            if (dot >= .80 * norm) return true;
+                        }
+                        else
+                        {
+                            detail.Best = Math.Max(detail.Best, dot / norm);
+                            detail.Passed |= dot >= .80 * norm;
+                        }
                     }
                 return false;
             }
@@ -102,19 +120,46 @@ namespace KeyWindow
             if (pixels == IntPtr.Zero || width <= 0 || height <= 0 ||
                 Math.Abs((long)stride) < 4L * width || Math.Abs((long)stride) * height > int.MaxValue)
                 return reading;
+            Frame f = CreateFrame(pixels, stride, width, height);
+            if (missing && Pair(f, skull, deathText, f.Center)) return HudReading.Death;
+            if (Pair(f, close, keys, f.Right)) return HudReading.Inventory;
+            if (!missing) return reading;
+            if (Pair(f, navigation, social, f.Center) || Pair(f, audio, controls, f.Center)) return HudReading.Menu;
+            return reading;
+        }
+
+        static Frame CreateFrame(IntPtr pixels, int stride, int width, int height)
+        {
             double active = Math.Min(height, width / 1.6);
-            Frame f = new Frame
+            return new Frame
             {
                 Pixels = pixels, Stride = stride, Width = width, Height = height,
                 Scale = active / 720, Top = (height - active) / 2,
                 Center = width * .5 - 640 * (active / 720),
                 Right = width - Math.Max(0, (width - 3 * active) / 2) - 1280 * (active / 720)
             };
-            if (missing && Pair(f, skull, deathText, f.Center)) return HudReading.Death;
-            if (Pair(f, close, keys, f.Right)) return HudReading.Inventory;
-            if (!missing) return reading;
-            if (Pair(f, navigation, social, f.Center) || Pair(f, audio, controls, f.Center)) return HudReading.Menu;
-            return reading;
+        }
+
+        internal object MeasureFrame(IntPtr pixels, int stride, int width, int height)
+        {
+            Frame f = CreateFrame(pixels, stride, width, height);
+            return new {
+                skull = Measure(f, skull, f.Center), deathText = Measure(f, deathText, f.Center),
+                close = Measure(f, close, f.Right), keys = Measure(f, keys, f.Right),
+                navigation = Measure(f, navigation, f.Center), social = Measure(f, social, f.Center),
+                audio = Measure(f, audio, f.Center), controls = Measure(f, controls, f.Center)
+            };
+        }
+
+        object Measure(Frame f, Feature feature, double anchor)
+        {
+            var detail = new Measurement();
+            Match(f, feature, anchor, detail);
+            var area = Bounds(f, feature, anchor);
+            string state = !detail.Sampled ? "outside" : detail.Best == -2 ? "lowContrast" :
+                detail.Passed ? "pass" : "fail";
+            return new object[] { detail.Best == -2 ? (double?)null : Math.Round(detail.Best, 6),
+                state, area.X, area.Y, area.Width, area.Height };
         }
 
         bool Pair(Frame f, Feature first, Feature second, double anchor)
@@ -136,7 +181,7 @@ namespace KeyWindow
                 9798 * ((pixel >> 16) & 255) + 16384) >> 15;
         }
 
-        bool Match(Frame f, Feature feature, double anchor)
+        bool Match(Frame f, Feature feature, double anchor, Measurement detail = null)
         {
             // Sample at block centers using bilinear interpolation. At 720 units
             // this is exactly the 2x2 mean used by generate_hud_scenes.py.
@@ -167,7 +212,7 @@ namespace KeyWindow
                     grid[y * columns + x] = first * (1 - fy) + next * fy;
                 }
             }
-            if (feature.Matches(grid, columns, 5)) return true;
+            if (feature.Matches(grid, columns, 5, detail)) return true;
             if (f.Scale <= 1 || (feature != close && feature != keys)) return false;
 
             // At larger scales a single sample can miss a narrow diagonal of the
@@ -179,7 +224,7 @@ namespace KeyWindow
                     int p = y * columns + x;
                     grid[p] = (grid[p] + grid[p + 1] + grid[p + columns] + grid[p + columns + 1]) * .25;
                 }
-            return feature.Matches(grid, columns, 4);
+            return feature.Matches(grid, columns, 4, detail);
         }
     }
 }

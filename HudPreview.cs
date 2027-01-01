@@ -10,7 +10,7 @@ using System.Windows.Forms;
 namespace KeyWindow
 {
     // Diagnostic only. The owner thread selects the target and paints. The MTA
-    // owns the capture session and publishes at most one unconsumed thumbnail.
+    // owns the capture session and publishes at most one unconsumed frame.
     internal sealed class HudPreview : IDisposable
     {
         readonly Surface owner;
@@ -25,6 +25,8 @@ namespace KeyWindow
         long retryAfter, last;
         string message;
         internal string CurrentStatus { get; private set; }
+        internal Surface Window { get { return regions; } }
+        bool Standalone { get { return owner is MainForm; } }
 
         internal HudPreview(Surface owner, Func<Target> select, Action<string> report)
         {
@@ -49,7 +51,7 @@ namespace KeyWindow
 
         internal void Start(int intervalMs)
         {
-            if (disposed || !owner.Visible || owner.IsDisposed || owner.Disposing) return;
+            if (disposed || owner.IsDisposed || owner.Disposing || (!Standalone && !owner.Visible)) return;
             intervalMs = Math.Max(100, Math.Min(1000, intervalMs));
             if (intervalMs != interval && regions != null) Clear("새 주기로 화면을 확인하고 있습니다.");
             interval = intervalMs;
@@ -62,7 +64,12 @@ namespace KeyWindow
                     regions = null;
                     if (!disposed && owner.Visible && !owner.Disposing) report("화면 인식 테스트를 종료했습니다.");
                 };
-                regions.Show(owner);
+                if (Standalone)
+                {
+                    if (owner.WindowState == FormWindowState.Minimized) regions.PositionNearTray();
+                    regions.Show();
+                }
+                else regions.Show(owner);
             }
             timer.Start();
             Poll(this, EventArgs.Empty);
@@ -75,11 +82,19 @@ namespace KeyWindow
             internal readonly Bitmap Image;
             internal readonly Diagram[] Diagrams;
             internal readonly Rectangle[] Scene;
+            readonly Session source;
+            internal HudSnapshot Snapshot;
 
             internal Sample(IntPtr pixels, int stride, int width, int height, long stamp,
                 HudDetector detector, HudScene scenes)
+                : this(pixels, stride, width, height, stamp, detector, scenes, null) { }
+
+            internal Sample(IntPtr pixels, int stride, int width, int height, long stamp,
+                HudDetector detector, HudScene scenes, Session source)
             {
+                this.source = source;
                 Stamp = stamp;
+                var captured = DateTimeOffset.Now.AddMilliseconds(stamp - Now);
                 bool center;
                 var hud = detector.Read(pixels, stride, width, height, out center);
                 Reading = scenes.Refine(hud, pixels, stride, width, height);
@@ -89,7 +104,21 @@ namespace KeyWindow
                             new Diagram(true, width, height, pixels, stride) } :
                     new[] { new Diagram(center, width, height, pixels, stride) };
 
-                // Do not retain a pointer into the D3D texture or a full-size screenshot.
+                // The next TryRead unmaps this texture. Preserve exactly the
+                // displayed pixels, excluding row padding and preview markings.
+                int length = checked(width * height);
+                var data = source == null ? null : Interlocked.Exchange(ref source.Spare, null);
+                if (data == null || data.Length != length) data = new int[length];
+                if (stride == width * 4) Marshal.Copy(pixels, data, 0, length);
+                else for (int y = 0; y < height; y++)
+                    Marshal.Copy(IntPtr.Add(pixels, y * stride), data, y * width, width);
+                // Record on the capture thread so even a frame superseded before
+                // the next UI poll contributes to the displayed frame's history.
+                var history = source == null ? new HudHistory(int.MaxValue) : source.History;
+                history.Record(stamp, hud, Reading, Diagrams.Length == 2 ? (bool?)null : center);
+                Snapshot = new HudSnapshot { Pixels = data, Width = width, Height = height,
+                    Captured = captured, History = history.Copy() };
+
                 double zoom = Math.Min(1, Math.Min(736.0 / width, 414.0 / height));
                 Image = new Bitmap(Math.Max(1, (int)Math.Round(width * zoom)),
                     Math.Max(1, (int)Math.Round(height * zoom)), PixelFormat.Format32bppRgb);
@@ -102,14 +131,22 @@ namespace KeyWindow
                 catch { Image.Dispose(); throw; }
             }
 
-            public void Dispose() { Image.Dispose(); }
+            public void Dispose()
+            {
+                Image.Dispose();
+                if (source != null && Snapshot != null)
+                    Interlocked.Exchange(ref source.Spare, Snapshot.Pixels);
+                Snapshot = null;
+            }
         }
 
         sealed class Session
         {
             internal readonly Target Game;
             internal readonly int MaxAge;
+            internal readonly HudHistory History;
             internal volatile string Error;
+            internal int[] Spare;
             readonly int interval;
             volatile bool stopped;
             Sample latest;
@@ -119,6 +156,7 @@ namespace KeyWindow
                 Game = game;
                 interval = intervalMs;
                 MaxAge = Math.Max(1000, interval * 3);
+                History = new HudHistory(MaxAge);
             }
 
             internal Sample Take()
@@ -160,7 +198,7 @@ namespace KeyWindow
                             bool fresh = capture.TryRead(out pixels, out stride, out width, out height, out stamp)
                                 && stamp <= Now + 50 && Now - stamp < MaxAge;
                             if (stopped) return;
-                            Sample sample = fresh ? new Sample(pixels, stride, width, height, stamp, detector, scenes) : null;
+                            Sample sample = fresh ? new Sample(pixels, stride, width, height, stamp, detector, scenes, this) : null;
                             lock (this)
                             {
                                 if (stopped)
@@ -186,7 +224,7 @@ namespace KeyWindow
         {
             if (disposed || regions == null || regions.IsDisposed || owner.Disposing) return;
             if (!regions.Visible || regions.WindowState == FormWindowState.Minimized ||
-                owner.WindowState == FormWindowState.Minimized)
+                (!Standalone && owner.WindowState == FormWindowState.Minimized))
             {
                 Clear("테스트 창을 복구하면 인식을 재개합니다.");
                 return;
@@ -273,7 +311,7 @@ namespace KeyWindow
         }
 
         void OwnerDisposed(object sender, EventArgs args) { Dispose(); }
-        void OwnerVisibilityChanged(object sender, EventArgs args) { if (!owner.Visible) CloseRegions(); }
+        void OwnerVisibilityChanged(object sender, EventArgs args) { if (!Standalone && !owner.Visible) CloseRegions(); }
 
         public void Dispose()
         {
@@ -338,6 +376,12 @@ namespace KeyWindow
             internal readonly CaptionLabel Result;
             readonly CaptionLabel detail;
             readonly Map map;
+            readonly HudSettingsDialog editor;
+            readonly MainForm helper;
+            readonly CaptionLabel saveStatus;
+            readonly ActionControl save, open;
+            bool saving;
+            int maxAge;
             int count;
 
             protected override bool ShowWithoutActivation { get { return true; } }
@@ -348,6 +392,8 @@ namespace KeyWindow
 
             internal Regions(Surface parent)
             {
+                editor = parent as HudSettingsDialog;
+                helper = parent as MainForm;
                 Name = "HudPreviewWindow";
                 Text = "화면 인식 테스트 · KeyWindow";
                 ShowInTaskbar = MinimizeBox = false;
@@ -369,9 +415,84 @@ namespace KeyWindow
                     AccessibleName = "인식 영역 확인", Checked = true, Bounds = Box(637, 10, 143, 27) };
                 overlay.CheckedChanged += delegate { map.Overlay = overlay.Checked; map.Invalidate(); };
                 Controls.Add(overlay);
-                Caption(this, "인식 테스트는 반복 입력과 별도로 동작합니다. 화면은 파일로 저장하지 않습니다.",
-                    18, 608, 635, 38, Muted, 13);
+                saveStatus = Caption(this, "게임 화면과 인식 기록을 capture 폴더에 저장합니다.",
+                    18, 607, 423, 38, Muted, 13);
+                saveStatus.Name = "HudSaveStatus";
+                save = ActionButton(this, "상태저장", 448, 608, 116, 36, SaveFrame);
+                save.Name = "HudSave";
+                save.SetColors(Primary, OnColor);
+                save.Enabled = false;
+                open = ActionButton(this, "폴더 열기", 572, 608, 105, 36, OpenFolder);
+                open.Enabled = System.IO.Directory.Exists(HudSnapshot.Folder);
                 CancelButton = ActionButton(this, "닫기", 685, 608, 95, 36, delegate { Close(); });
+            }
+
+            void OpenFolder(object sender, EventArgs args)
+            {
+                if (!System.IO.Directory.Exists(HudSnapshot.Folder))
+                {
+                    open.Enabled = false;
+                    ShowResult("저장 폴더가 없습니다. 상태저장을 누르면 생성됩니다.", Amber);
+                    return;
+                }
+                try
+                {
+                    using (Process.Start(new ProcessStartInfo(HudSnapshot.Folder) { UseShellExecute = true })) { }
+                }
+                catch (Exception e) { ShowResult("폴더 열기 실패  ·  " + e.Message, Amber); }
+            }
+
+            void ShowResult(string text, Tone tone)
+            {
+                saveStatus.Text = text;
+                saveStatus.SetTone(tone);
+            }
+
+            void SaveFrame(object sender, EventArgs args)
+            {
+                Sample current = map.Current;
+                if (saving || current == null || current.Snapshot == null) return;
+                if (Now - current.Stamp >= maxAge)
+                {
+                    save.Enabled = false;
+                    ShowResult("화면이 갱신되면 상태저장을 다시 눌러 주세요.", Amber);
+                    return;
+                }
+                HudSnapshot snapshot = current.Snapshot;
+                current.Snapshot = null; // The writer now owns this buffer.
+                snapshot.Requested = DateTimeOffset.Now;
+                snapshot.Overlay = map.Overlay;
+                saving = true;
+                save.Enabled = false;
+                ShowResult("게임 화면과 인식 기록을 저장하고 있습니다.", Muted);
+                try
+                {
+                    // Finish this explicit save even if the preview closes.
+                    new Thread(() => WriteFrame(snapshot)) { Name = "KeyWindow snapshot" }.Start();
+                }
+                catch (Exception e) { current.Snapshot = snapshot; FinishSave(null, e.Message); }
+            }
+
+            void WriteFrame(HudSnapshot snapshot)
+            {
+                string name = null, error = null;
+                try { name = snapshot.Save(HudSnapshot.Folder); }
+                catch (Exception e) { error = e.Message; }
+                try { BeginInvoke(new Action(() => FinishSave(name, error))); }
+                catch (InvalidOperationException) { } // The preview was closed during the save.
+            }
+
+            void FinishSave(string name, string error)
+            {
+                if (IsDisposed || Disposing) return;
+                saving = false;
+                save.Enabled = map.Current != null && map.Current.Snapshot != null && Now - map.Current.Stamp < maxAge;
+                if (error != null) ShowResult("저장 실패  ·  " + error, Amber);
+                else
+                {
+                    open.Enabled = true;
+                    ShowResult(@"저장 완료  ·  capture\" + name, Accent);
+                }
             }
 
             internal void Clear(string reason)
@@ -380,6 +501,7 @@ namespace KeyWindow
                 Result.Text = reason;
                 detail.Text = "왼쪽·가운데 HUD의 인식 위치 예시입니다.";
                 Controls["HudRegions"].Enabled = false;
+                save.Enabled = false;
                 map.Replace(null);
             }
 
@@ -393,6 +515,13 @@ namespace KeyWindow
                 Result.Text = "인식 결과  ·  " + HudSettings.Describe(sample.Reading);
                 detail.Text = client.Width + " × " + client.Height + "  ·  " + layout +
                     "  ·  " + interval + " ms 주기  ·  " + (++count) + "회";
+                sample.Snapshot.PreviewMs = interval;
+                sample.Snapshot.FrameNumber = count;
+                sample.Snapshot.Settings = helper != null ? helper.hudSettings : editor == null ? null : editor.Settings;
+                sample.Snapshot.InputStatus = helper != null ? helper.PreviewInputStatus() :
+                    editor != null && editor.InputStatus != null ? editor.InputStatus() : null;
+                maxAge = Math.Max(1000, interval * 3);
+                save.Enabled = !saving;
             }
         }
 

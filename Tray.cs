@@ -62,6 +62,7 @@ namespace KeyWindow
         }
         void DisposeTray()
         {
+            if(trayPreview!=null){trayPreview.Dispose();trayPreview=null;}
             if(hudEditor!=null){hudEditor.Dispose();hudEditor=null;}
             if(scheduleEditor!=null){scheduleEditor.Dispose();scheduleEditor=null;}
             if(diagnostics!=null){diagnostics.Dispose();diagnostics=null;}
@@ -78,6 +79,7 @@ namespace KeyWindow
             base.RefreshTheme();
             if(diagnostics!=null && diagnostics.Owner==null)diagnostics.RefreshTheme();
             if(hudEditor!=null)hudEditor.RefreshTheme();
+            if(trayPreview!=null && trayPreview.Window!=null)trayPreview.Window.RefreshTheme();
             if(scheduleEditor!=null && !scheduleEditor.Modal)scheduleEditor.RefreshTheme();
             if(updateResult==null)return;
             try{updateResult.RefreshTheme();}
@@ -104,6 +106,7 @@ namespace KeyWindow
             trayMenu.Items.Add(new ToolStripMenuItem("실행 상태 진단",null,delegate{OpenDiagnostics();}){
                 ShortcutKeyDisplayString="Ctrl+D"
             });
+            trayMenu.Items.Add("화면 인식 테스트",null,delegate{OpenHudPreview();});
             hudItem=new ToolStripMenuItem("화면 인식 설정…",null,delegate{EditHudSettings();});
             trayMenu.Items.Add(hudItem);
             pauseItem=new ToolStripMenuItem("일시정지",null,delegate{ToggleTrayPause(clock.ElapsedMilliseconds);});

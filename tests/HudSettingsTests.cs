@@ -1,8 +1,10 @@
 using System;
+using System.Collections.Generic;
 using System.Drawing;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Web.Script.Serialization;
 using System.Windows.Forms;
 
 namespace KeyWindow
@@ -221,43 +223,169 @@ namespace KeyWindow
                 Check(true,"Duplicate, malformed and out-of-range settings are rejected");
             }finally{if(File.Exists(path))File.Delete(path);}
         }
+        const string FirstStatus="일시정지 \"마을\"\n입력 대기";
+        static void CheckSavedPreview(Label status,string root,string[] previous,Color original)
+        {
+            var wait=System.Diagnostics.Stopwatch.StartNew();
+            while(!status.Text.Contains("저장 완료") && wait.ElapsedMilliseconds<6000){
+                Application.DoEvents();
+                System.Threading.Thread.Sleep(10);
+            }
+            Check(status.Text.Contains("저장 완료"),"The status save completes after the preview has been cleared");
+            // Inspect only this click's new files at the top level of capture. Leave all output in place.
+            var added=Directory.GetFiles(root).Except(previous,StringComparer.OrdinalIgnoreCase).ToArray();
+            var png=added.SingleOrDefault(path=>Path.GetExtension(path)==".png" &&
+                status.Text.EndsWith(@"capture\"+Path.GetFileNameWithoutExtension(path),StringComparison.Ordinal));
+            Check(png!=null && System.Text.RegularExpressions.Regex.IsMatch(Path.GetFileNameWithoutExtension(png),
+                @"^[0-9]{8}-[0-9]{6}-[0-9]{3}(?:-[1-9][0-9]*)?$"),
+                "The completion label identifies a new timestamped PNG directly under capture");
+            string json=Path.ChangeExtension(png,".json");
+            Check(added.Contains(json) && !added.Contains(Path.ChangeExtension(png,".txt")),
+                "The saved pair uses only PNG and JSON with the same timestamp");
+            using(var image=new Bitmap(png)){
+                Check(image.Size==new Size(1280,720) && image.RawFormat.Guid==System.Drawing.Imaging.ImageFormat.Png.Guid,
+                    "Status saves the full-resolution PNG instead of the preview thumbnail");
+                var data=image.LockBits(new Rectangle(Point.Empty,image.Size),System.Drawing.Imaging.ImageLockMode.ReadOnly,
+                    System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+                try{
+                    int[] row=new int[image.Width];
+                    int expected=original.ToArgb();
+                    for(int y=0;y<image.Height;y++){
+                        System.Runtime.InteropServices.Marshal.Copy(IntPtr.Add(data.Scan0,y*data.Stride),row,0,row.Length);
+                        if(row.Any(pixel=>pixel!=expected))throw new Exception("Saved frame changed at row "+y);
+                    }
+                }finally{image.UnlockBits(data);}
+            }
+            var doc=new JavaScriptSerializer().Deserialize<Dictionary<string,object>>(File.ReadAllText(json));
+            var frame=(Dictionary<string,object>)doc["frame"];
+            var result=(Dictionary<string,object>)doc["result"];
+            var settings=(Dictionary<string,object>)doc["settings"];
+            var input=(Dictionary<string,object>)doc["input"];
+            Check((int)doc["schema"]==2 && (string)doc["version"]==BuildVersion.Number &&
+                (string)result["final"]=="NoHud" && (string)result["hud"]=="NoHud" && result["layout"]==null &&
+                (int)frame["width"]==1280 && (int)frame["height"]==720 && (int)frame["index"]==7 &&
+                (bool)frame["overlay"] && (int)frame["previewMs"]==300 && (int)settings["intervalMs"]==500 &&
+                (string)input["status"]==FirstStatus && (string)input["autoReading"]=="Town" && (bool)input["paused"],
+                "JSON separates the clicked frame, input decision, test rate and applied settings");
+            var recent=((System.Collections.IList)doc["history"]).Cast<Dictionary<string,object>>().ToArray();
+            var auto=((System.Collections.IList)input["history"]).Cast<Dictionary<string,object>>().ToArray();
+            Check(recent.Length==5 && (int)result["consecutive"]==7 && recent.Select(r=>(int)r["consecutive"]).SequenceEqual(new[]{3,4,5,6,7}) &&
+                recent.All(r=>(string)r["final"]=="NoHud" && (string)r["hud"]=="NoHud" && r["layout"]==null) &&
+                recent.Select(r=>(int)r["offsetMs"]).SequenceEqual(new[]{-1200,-900,-600,-300,0}),
+                "Only the last five preview frames up to the saved PNG remain, with the full run length");
+            Check(auto.Length==5 && (int)input["autoConsecutive"]==3 && (int)settings["confirmations"]==3 &&
+                auto.Select(r=>(int)r["offsetMs"]).SequenceEqual(new[]{-1220,-920,-620,-320,-20}) &&
+                auto.Select(r=>(int)r["consecutive"]).SequenceEqual(new[]{3,1,2,3,3}) &&
+                (string)auto[0]["final"]=="Field" && (string)auto[4]["final"]=="Town" && (string)auto[4]["layout"]=="left",
+                "The independent monitor's frames retain their timing and capped confirmation counts");
+            foreach(string side in new[]{"left","center"}){
+                var layout=(Dictionary<string,object>)doc[side];
+                var colors=(System.Collections.IList)layout["colorPixels"];
+                var cooldown=(System.Collections.IList)layout["cooldown"];
+                Check(colors.Count==6 && (int)colors[5]==784 && cooldown.Count==6 &&
+                    ((System.Collections.IList)cooldown[0]).Count==4 && ((System.Collections.IList)layout["mountIcons"]).Count==2,
+                    "Ordered slot diagnostics and mount controls saved for "+side);
+            }
+            var scenes=(Dictionary<string,object>)doc["scenes"];
+            var close=(System.Collections.IList)scenes["close"];
+            Check(scenes.Count==8 && close.Count==6 && close[0]==null && (string)close[1]=="lowContrast" &&
+                (int)close[2]==1253 && (int)close[3]==38 && ((System.Collections.IList)doc["clock"]).Count==3,
+                "Scene scores distinguish a low-contrast sample from zero and retain source coordinates");
+        }
         static void Preview()
         {
             // Exercise the presentation path without showing a window or requesting WGC access.
             Type window=typeof(HudPreview).GetNestedType("Regions",BindingFlags.NonPublic);
             Type frame=typeof(HudPreview).GetNestedType("Sample",BindingFlags.NonPublic);
-            using(var parent=new HudSettingsDialog(new HudSettings(),()=>null))
+            using(var parent=new HudSettingsDialog(new HudSettings{IntervalMs=500},()=>null))
             using(var view=(Form)Activator.CreateInstance(window,Private,null,new object[]{parent},null))
             using(var blank=new Bitmap(1280,720)){
                 var overlay=(CheckBox)view.Controls["HudRegions"];
                 var detail=view.Controls["HudDetail"];
                 var result=view.Controls["HudResult"];
+                var save=(Button)view.Controls["HudSave"];
+                var status=(Label)view.Controls["HudSaveStatus"];
                 var clear=window.GetMethod("Clear",Private);
                 var update=window.GetMethod("UpdateFrame",Private);
+                Check(save.Text=="상태저장" && !save.Enabled,"Saving waits for a real preview frame");
                 clear.Invoke(view,new object[]{"연결된 게임 창이 없습니다."});
                 Draw(view,"hud-preview.png");
                 Check(!view.Visible && overlay.Checked && !overlay.Enabled && detail.Text.Contains("예시") &&
-                    !result.Text.Contains("인식 결과"),"Disconnected preview labels both examples without a live verdict");
+                    !save.Enabled && !result.Text.Contains("인식 결과"),"Disconnected examples cannot be saved as a live verdict");
                 var detector=new HudDetector();
                 var scenes=new HudScene();
-                var data=blank.LockBits(new Rectangle(Point.Empty,blank.Size),System.Drawing.Imaging.ImageLockMode.ReadOnly,
-                    System.Drawing.Imaging.PixelFormat.Format32bppArgb);
-                try{
-                    for(int i=0;i<2;i++){
+                string root=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"capture");
+                var previous=Directory.Exists(root) ? Directory.GetFiles(root) : new string[0];
+                var original=Color.FromArgb(23,57,91);
+                var feed=new HudFeed(new HudSettings());
+                var session=Activator.CreateInstance(typeof(HudPreview).GetNestedType("Session",BindingFlags.NonPublic),
+                    Private,null,new object[]{null,300},null);
+                long savedStamp=(long)(System.Diagnostics.Stopwatch.GetTimestamp()*(1000.0/System.Diagnostics.Stopwatch.Frequency));
+                for(int i=0;i<8;i++){
+                    int interval=i==7 ? 900 : 300;
+                    using(var g=Graphics.FromImage(blank))g.Clear(i==6 ? original : Color.FromArgb(91,53,i));
+                    long stamp=savedStamp+(i-6)*300;
+                    feed.Publish(i<3 || i==7 ? HudReading.Field : HudReading.Town,stamp-20,false);
+                    parent.InputStatus=()=>new HudSnapshot.InputState{status=i==6 ? FirstStatus : "다른 화면의 입력 상태",
+                        running=true,monitoring=true,paused=i==6,History=feed.Recent(stamp)};
+                    var data=blank.LockBits(new Rectangle(Point.Empty,blank.Size),System.Drawing.Imaging.ImageLockMode.ReadOnly,
+                        System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+                    try{
                         var sample=Activator.CreateInstance(frame,Private,null,new object[]{data.Scan0,data.Stride,
-                            blank.Width,blank.Height,300L*i,detector,scenes},null);
-                        update.Invoke(view,new object[]{sample,300});
-                        overlay.Checked=!overlay.Checked;
-                        Check(Get<bool>(view.Controls["HudImage"],"Overlay")==overlay.Checked && overlay.Enabled &&
-                            detail.Text.Contains("1280 × 720") && detail.Text.Contains("300 ms") &&
-                            detail.Text.EndsWith((i+1)+"회") && result.Text.Contains("게임 HUD 확인 대기"),
-                            "Live image, result, count and outline toggle update in the same window "+(i+1));
+                            blank.Width,blank.Height,stamp,detector,scenes,session},null);
+                        update.Invoke(view,new object[]{sample,interval});
+                    }finally{blank.UnlockBits(data);}
+                    if(i==6){
+                        Check(save.Enabled,"A fresh source frame enables saving with the overlay visible");
+                        Click(save);
+                        Check(!save.Enabled,"A pending save cannot be started a second time");
                     }
-                }finally{blank.UnlockBits(data);}
+                    overlay.Checked=!overlay.Checked;
+                    Check(Get<bool>(view.Controls["HudImage"],"Overlay")==overlay.Checked && overlay.Enabled &&
+                        detail.Text.Contains("1280 × 720") && detail.Text.Contains(interval+" ms") &&
+                        detail.Text.EndsWith((i+1)+"회") && result.Text.Contains("게임 HUD 확인 대기"),
+                        "Live image, result, count and outline toggle update in the same window "+(i+1));
+                }
                 clear.Invoke(view,new object[]{"최소화"});
-                Check(result.Text=="최소화" && detail.Text.Contains("예시") && !overlay.Enabled,
+                feed.Reset("clear");
+                Check(result.Text=="최소화" && detail.Text.Contains("예시") && !overlay.Enabled && !save.Enabled,
                     "Losing the source removes the last verdict");
+                CheckSavedPreview(status,root,previous,original);
+                Check(!save.Enabled && !view.Visible,"Save completion does not enable or display a cleared preview");
             }
+        }
+        static void History()
+        {
+            var frames=new HudHistory(1000);
+            frames.Record(100,HudReading.Field,HudReading.Field,true);
+            frames.Record(100,HudReading.Town,HudReading.Town,true);
+            frames.Record(90,HudReading.Town,HudReading.Town,false);
+            var first=frames.Copy();
+            frames.Record(400,HudReading.Field,HudReading.Field,true);
+            frames.Record(700,HudReading.Field,HudReading.Field,false);
+            frames.Record(1000,HudReading.NoHud,HudReading.Menu,null);
+            var recent=frames.Copy();
+            Check(first.Length==1 && first[0].Reading==HudReading.Field && first[0].Consecutive==1 &&
+                recent.Select(f=>f.Consecutive).SequenceEqual(new[]{1,2,1,1}) &&
+                recent[2].Layout=="left" && recent[3].Hud==HudReading.NoHud && recent[3].Reading==HudReading.Menu,
+                "Duplicate and older stamps are ignored, layout and verdict changes start new runs");
+            frames.Record(2000,HudReading.NoHud,HudReading.Menu,null);
+            Check(frames.Copy().Single().Consecutive==1 && recent.Length==4,"A capture gap resets history without changing old frames");
+            var feed=new HudFeed(new HudSettings{Confirmations=2});
+            feed.Publish(HudReading.Town,10,true);
+            feed.Publish(HudReading.Town,310,true);
+            feed.Publish(HudReading.Town,610,false);
+            feed.Publish(HudReading.Inventory,910,false,HudReading.NoHud);
+            var copy=feed.Recent(910);
+            Check(copy.Select(f=>f.Consecutive).SequenceEqual(new[]{1,2,1,1}) &&
+                copy[3].Hud==HudReading.NoHud && copy[3].Reading==HudReading.Inventory && feed.Recent(1910)==null,
+                "Monitor history uses real confirmation resets, raw scene results and freshness checks");
+            feed.Reset("offline");
+            Check(feed.Recent(910)==null && copy.Length==4,"Capture reset leaves no prior monitor readings");
+            var json=new JavaScriptSerializer();
+            var idle=json.Deserialize<Dictionary<string,object>>(json.Serialize(new HudSnapshot.InputState().Describe(0)));
+            Check(idle["autoReading"]==null && idle["autoConsecutive"]==null && ((System.Collections.IList)idle["history"]).Count==0,
+                "An inactive input monitor has no fabricated verdict, count or frame");
         }
         static void Samples()
         {
@@ -329,6 +457,7 @@ namespace KeyWindow
                 Options();
                 EditWhileRunning();
                 Preview();
+                History();
                 State();
                 Samples();
                 Actions();

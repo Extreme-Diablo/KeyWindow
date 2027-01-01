@@ -34,7 +34,7 @@ Push-Location -LiteralPath $PSScriptRoot
 try {
     $sources = @('App.cs','Appearance.cs','Editor.cs','Engine.cs','Profile.cs','AimSession.cs','WindowSession.cs','ActivityLog.cs','Tray.cs','StopSchedule.cs','ParkingRecovery.cs','Diagnostics.cs','ScheduledReturn.cs','ReturnKeyDialog.cs','UpdateCheck.cs')
     $sources += 'HudPolicy.cs','HudCapture.cs','HudDetector.cs','HudMonitor.cs'
-    $sources += 'HudSettings.cs','HudSettingsDialog.cs','HudPreview.cs','HudScene.cs','HudOverlay.cs','HudOsd.cs'
+    $sources += 'HudSettings.cs','HudSettingsDialog.cs','HudPreview.cs','HudSnapshot.cs','HudScene.cs','HudOverlay.cs','HudOsd.cs'
     $options = @('/nologo','/codepage:65001','/warnaserror+','/optimize+','/reference:System.Net.Http.dll')
     $resources = @('/win32icon:assets\KeyWindow.ico','/resource:assets\KeyWindow.ico,KeyWindow.ico','/resource:resources\HudTemplates.bin,HudTemplates.bin')
     $resources += '/resource:resources\HudScenes.bin,HudScenes.bin'
