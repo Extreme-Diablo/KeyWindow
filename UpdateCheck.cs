@@ -15,6 +15,7 @@ namespace KeyWindow
     internal sealed class GitHubRelease
     {
         const string Repository="Extreme-Diablo/KeyWindow";
+        internal const string ProjectAddress="github.com/"+Repository;
         const string Api="https://api.github.com/repos/"+Repository+"/releases/latest";
         internal static readonly Version Current=new Version(BuildVersion.Number);
 
@@ -53,7 +54,7 @@ namespace KeyWindow
         // Do not launch a URL supplied by the response.
         internal static string Page(Version number)
         {
-            return "https://github.com/"+Repository+"/releases/tag/v"+number;
+            return "https://"+ProjectAddress+"/releases/tag/v"+number;
         }
     }
 
@@ -147,7 +148,7 @@ namespace KeyWindow
             if(Disposing || IsDisposed)return;
             CloseUpdateResult();
             var view=new UpdateResultForm(latest,page=>{
-                try{Task.Run(()=>OpenRelease(page,LaunchBrowser));}
+                try{Task.Run(()=>OpenRelease(page,LaunchLink));}
                 catch(Exception e){UpdateFailure("브라우저 열기",e);}
             });
             updateResult=view;
@@ -167,9 +168,9 @@ namespace KeyWindow
             catch(Exception e){UpdateFailure("결과창 닫기",e);}
         }
 
-        static void LaunchBrowser(string page)
+        static void LaunchLink(string address)
         {
-            var process=Process.Start(new ProcessStartInfo(page){UseShellExecute=true});
+            var process=Process.Start(new ProcessStartInfo(address){UseShellExecute=true});
             if(process!=null)process.Dispose();
         }
 

@@ -1,5 +1,6 @@
 using System;
 using System.Drawing;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 
 namespace KeyWindow
@@ -13,6 +14,59 @@ namespace KeyWindow
         {
             DialogResult=result;
             if(Visible && !Modal)Close();
+        }
+    }
+
+    internal sealed class AboutForm : Surface
+    {
+        const string Email="extreame.diablo@proton.me";
+        static readonly Icon Logo=AppIcon==null ? null : new Icon(AppIcon,48,48);
+        protected override bool ShowWithoutActivation { get { return true; } }
+
+        internal AboutForm(Action<string> open)
+        {
+            Text="KeyWindow 정보";
+            ShowInTaskbar=true;
+            MinimizeBox=false;
+            FitScreen(464,232);
+            PositionNearTray();
+
+            Caption(this,"KeyWindow",88,15,192,34,Ink,24,true);
+            Caption(this,"버전 "+Application.ProductVersion,280,19,162,28,Accent,15,true)
+                .TextAlign=ContentAlignment.MiddleRight;
+            Caption(this,"디아블로 IV용 Windows 키보드·마우스 입력 헬퍼",88,49,356,25,Muted);
+            Caption(this,"프로젝트",20,98,92,30,Muted);
+            AddLink(98,GitHubRelease.ProjectAddress,delegate{open("https://"+GitHubRelease.ProjectAddress);});
+            Caption(this,"문의 이메일",20,133,92,30,Muted);
+            AddLink(133,Email,delegate{open("mailto:"+Email);});
+            Caption(this,BuildVersion.Copyright,20,183,330,32,Muted,13);
+            CancelButton=ActionButton(this,"닫기",360,183,84,32,delegate{Close();});
+        }
+        void AddLink(int y,string text,Action open)
+        {
+            var link=new AboutLink{Text=text,Bounds=Box(116,y,328,30),AutoSize=false,
+                TextAlign=ContentAlignment.MiddleLeft,LinkBehavior=LinkBehavior.HoverUnderline,
+                UseMnemonic=false,TabStop=true};
+            link.LinkClicked+=delegate{open();};
+            link.ApplyTheme();
+            Controls.Add(link);
+        }
+        sealed class AboutLink : LinkLabel,IThemed
+        {
+            public void ApplyTheme()
+            {
+                LinkColor=VisitedLinkColor=Accent.Value;
+                ActiveLinkColor=Ink.Value;
+            }
+        }
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            base.OnPaint(e);
+            if(Logo!=null)e.Graphics.DrawIconUnstretched(Logo,Box(20,20,54,54));
+            using(var line=new Pen(Edge.Value)){
+                e.Graphics.DrawLine(line,Px(20),Px(86),Px(444),Px(86));
+                e.Graphics.DrawLine(line,Px(20),Px(172),Px(444),Px(172));
+            }
         }
     }
 
@@ -33,6 +87,7 @@ namespace KeyWindow
         long nextMenuRefresh;
         bool trayPaused;
         TrayEditor scheduleEditor;
+        AboutForm about;
         bool choosingTime { get { return scheduleEditor!=null; } }
         internal event Action<string,string> ProblemReported;
 
@@ -60,8 +115,28 @@ namespace KeyWindow
             if(!Visible)Show();
             Activate();
         }
+        void OpenAbout()
+        {
+            if(busy || !Enabled || Disposing || IsDisposed)return;
+            if(about!=null && !about.IsDisposed){
+                about.RaiseWithoutActivation();
+                return;
+            }
+            about=new AboutForm(OpenAboutLink);
+            about.FormClosed+=delegate{about=null;};
+            about.Show();
+        }
+        async void OpenAboutLink(string address)
+        {
+            try{await Task.Run(()=>LaunchLink(address));}
+            catch(Exception e){
+                activity.Write("프로그램 정보","링크 열기 실패 · "+e.Message);
+                NotifyProblem("링크 열기 실패","기본 브라우저 또는 메일 앱 설정을 확인하세요.");
+            }
+        }
         void DisposeTray()
         {
+            if(about!=null){about.Dispose();about=null;}
             if(trayPreview!=null){trayPreview.Dispose();trayPreview=null;}
             if(hudEditor!=null){hudEditor.Dispose();hudEditor=null;}
             if(scheduleEditor!=null){scheduleEditor.Dispose();scheduleEditor=null;}
@@ -79,6 +154,7 @@ namespace KeyWindow
             base.RefreshTheme();
             if(receiver!=null && !receiver.IsDisposed)receiver.RefreshTheme();
             if(diagnostics!=null)diagnostics.RefreshTheme();
+            if(about!=null)about.RefreshTheme();
             if(hudEditor!=null)hudEditor.RefreshTheme();
             if(trayPreview!=null && trayPreview.Window!=null)trayPreview.Window.RefreshTheme();
             if(hudEditor!=null && hudEditor.Preview!=trayPreview && hudEditor.Preview.Window!=null)
@@ -151,6 +227,7 @@ namespace KeyWindow
                 CheckForUpdates(true);
             });
             trayMenu.Items.Add(updateItem);
+            trayMenu.Items.Add("프로그램 정보",null,delegate{OpenAbout();});
             trayMenu.Items.Add("종료",null,delegate{if(!busy && Enabled)Close();});
             trayMenu.Opening+=delegate(object sender,System.ComponentModel.CancelEventArgs e){
                 if(busy || !Enabled || Disposing || IsDisposed){e.Cancel=true;return;}

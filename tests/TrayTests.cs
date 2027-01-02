@@ -121,6 +121,27 @@ namespace KeyWindow
                     "A timer chosen in the idle key test cannot follow a game after the test ends");
             }
         }
+        static void AboutLinks()
+        {
+            var opened=new System.Collections.Generic.List<string>();
+            using(var view=new AboutForm(opened.Add)){
+                var labels=view.Controls.OfType<Label>().Select(l=>l.Text).ToArray();
+                var links=view.Controls.OfType<LinkLabel>().ToArray();
+                var product=System.Diagnostics.FileVersionInfo.GetVersionInfo(Application.ExecutablePath);
+                Check(labels.Contains("버전 "+product.ProductVersion) && product.LegalCopyright=="© 2026–2027 Extreme-Diablo" &&
+                    labels.Contains(product.LegalCopyright),
+                    "About shows the running version and copyright from the executable");
+                Check(links.Length==2 && labels.Contains("extreame.diablo@proton.me") &&
+                    labels.Contains("github.com/Extreme-Diablo/KeyWindow") && opened.Count==0,
+                    "About displays the published contact details without launching other applications");
+                foreach(var link in links)
+                    typeof(LinkLabel).GetMethod("OnLinkClicked",Private).Invoke(link,
+                        new object[]{new LinkLabelLinkClickedEventArgs(link.Links[0])});
+                Check(opened.Count==2 && opened.Contains("mailto:extreame.diablo@proton.me") &&
+                    opened.Contains("https://github.com/Extreme-Diablo/KeyWindow"),
+                    "Each explicit About link click requests its own fixed destination");
+            }
+        }
         static void MinimizedTools()
         {
             using(var receiver=new ReceiverForm())
@@ -146,6 +167,23 @@ namespace KeyWindow
                 Func<bool> minimized=()=>form.WindowState==FormWindowState.Minimized && !form.Visible &&
                     form.Enabled && Target.GetForegroundWindow()==front;
                 Check(minimized(),"Start with a private minimized helper");
+                var aboutItem=menu.Items.OfType<ToolStripMenuItem>().Single(i=>i.Text=="프로그램 정보");
+                aboutItem.PerformClick();
+                var about=Get<AboutForm>(form,"about");
+                aboutItem.PerformClick();
+                Check(about==Get<AboutForm>(form,"about") && Switchable(about) && minimized() &&
+                    !about.Modal && engine.FourHeld,"About opens once without activating or interrupting input");
+                bool dark=Surface.Dark;
+                form.SetStylePreference(dark ? AppStyle.Light : AppStyle.Dark,null);
+                Check(about.BackColor==Surface.Back.Value && about.Controls.OfType<LinkLabel>()
+                    .All(l=>l.LinkColor==Surface.Accent.Value),"About and its links follow a live theme change");
+                form.SetStylePreference(dark ? AppStyle.Dark : AppStyle.Light,null);
+                about.CancelButton.PerformClick();
+                Check(about.IsDisposed && Get<AboutForm>(form,"about")==null && minimized() && engine.FourHeld,
+                    "Closing About leaves the minimized helper and running input alone");
+                aboutItem.PerformClick();
+                about=Get<AboutForm>(form,"about");
+                Check(Switchable(about) && minimized(),"About can reopen after dismissal");
                 diagnostics.PerformClick();
                 var panel=Get<DiagnosticsForm>(form,"diagnostics");
                 diagnostics.PerformClick();
@@ -229,7 +267,7 @@ namespace KeyWindow
                 Check(!engine.Running && !engine.FourHeld && hud.Visible && editor.Visible && minimized(),
                     "Tray stop still reaches the running input while screen settings are open");
                 form.Dispose();
-                Check(hud.IsDisposed && editor.IsDisposed && panel.IsDisposed && view.IsDisposed,
+                Check(hud.IsDisposed && editor.IsDisposed && panel.IsDisposed && view.IsDisposed && about.IsDisposed,
                     "Closing the helper disposes detached tray windows and the preview");
             }
         }
@@ -266,6 +304,7 @@ namespace KeyWindow
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
                 Commands();
+                AboutLinks();
                 MinimizedTools();
                 Problems();
                 return 0;
