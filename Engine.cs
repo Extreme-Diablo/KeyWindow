@@ -246,21 +246,24 @@ namespace KeyWindow
         }
         bool PostButton(MouseMessage button,bool down,AimSession aim)
         {
-            Point point;
-            if(down){
-                if(mouseDown.ContainsKey(button))return false;
-                var next=AimSession.ButtonPoint(this,aim);
-                if(!next.HasValue)return false;
-                point=next.Value;
-            }else if(!mouseDown.TryGetValue(button,out point))return true;
-            // Match UP to its original DOWN even if focus or the aim has changed.
-            int state=button.Identifier | (down ? button.Flag : 0);
-            foreach(var held in mouseDown.Keys)if(held!=button)state|=held.Flag;
-            int position=(point.Y<<16) | (point.X&0xffff);
-            Send((uint)(down ? button.Down : button.Down+1),state,position,down);
-            if(down)mouseDown.Add(button,point);
-            else mouseDown.Remove(button);
-            return true;
+            // Posting physical coordinates from a DPI-unaware thread scales them a second time.
+            using(new AimSession.ButtonDpiScope(this)){
+                Point point;
+                if(down){
+                    if(mouseDown.ContainsKey(button))return false;
+                    var next=AimSession.ButtonPoint(this,aim);
+                    if(!next.HasValue)return false;
+                    point=next.Value;
+                }else if(!mouseDown.TryGetValue(button,out point))return true;
+                // Match UP to its original DOWN even if focus or the aim has changed.
+                int state=button.Identifier | (down ? button.Flag : 0);
+                foreach(var held in mouseDown.Keys)if(held!=button)state|=held.Flag;
+                int position=(point.Y<<16) | (point.X&0xffff);
+                Send((uint)(down ? button.Down : button.Down+1),state,position,down);
+                if(down)mouseDown.Add(button,point);
+                else mouseDown.Remove(button);
+                return true;
+            }
         }
         public bool Post(Keys key, bool down,AimSession aim=null)
         {
@@ -328,6 +331,16 @@ namespace KeyWindow
             set { CloseHud();openHud=value; }
         }
         internal string HudBlock { get; private set; }
+        // A HUD pause with automatic resume disabled belongs to regular rules.
+        // It must survive a focus change without becoming a global tray pause.
+        internal bool RegularResumeRequired { get; private set; }
+        internal string RegularBlock { get { return SequenceOnly ? null :
+            RegularResumeRequired ? "일반 동작 재개 대기" : HudBlock; } }
+        internal void ResumeRegular()
+        {
+            RegularResumeRequired=false;
+            CloseHud();
+        }
         internal bool? CenterHud { get; private set; }
         internal string CurrentHudStatus { get { return hud==null ? null : hud.CurrentStatus; } }
         internal HudAction HudRequest { get; private set; }
@@ -347,7 +360,7 @@ namespace KeyWindow
                 return hud.Action==HudAction.Stop;
             }
         }
-        internal string HudStatus { get { return HudBlock ?? (CenterHud.HasValue ?
+        internal string HudStatus { get { return RegularBlock ?? (CenterHud.HasValue ?
             (CenterHud.Value ? "가운데 HUD" : "왼쪽 HUD") : null); } }
 
         void CloseHud()
@@ -372,6 +385,7 @@ namespace KeyWindow
             bool? center;
             HudBlock=hud.BlockReason(out center);
             HudRequest=hud.Action;
+            if(!SequenceOnly && HudRequest==HudAction.Pause)RegularResumeRequired=true;
             CenterHud=center;
         }
         internal bool UsesMouse {
@@ -445,7 +459,12 @@ namespace KeyWindow
         public void Start(long nowMs, bool waitForAim=false)
         {
             // The user may have started a sequence before pressing the regular start key.
-            if (Running && SequenceOnly) SequenceOnly=false;
+            if (Running && SequenceOnly)
+            {
+                // Ignore a manual-resume request that predates the regular run.
+                if(HudRequest==HudAction.Pause)CloseHud();
+                SequenceOnly=false;
+            }
             else Begin(false, false);
             foreach (KeyRule r in profile.Rules)
                 slots.Add(new Slot { Rule=r, Next=nowMs + r.Delay });
@@ -766,14 +785,14 @@ namespace KeyWindow
                 SampleHud(synced && (ForegroundOnly || lastForeground==true));
                 if(!waitForAim)CheckGameSize();
                 FocusPaused=!suspendAll && ForegroundOnly && !synced;
-                // Keep observing the HUD while a player channels a town portal.
-                // Every skill, even a hold exempt from pause keys, must release.
-                bool blockAll=FocusPaused || suspendAll || protectReturn || HudBlock!=null;
+                // Sequences follow session-wide protections, independently of
+                // regular pause keys, their release delay and HUD pause rules.
+                bool blockAll=FocusPaused || suspendAll || protectReturn || HudRequest==HudAction.Stop;
                 if (sequences.Count!=0)
-                    TickSequences(nowMs,paused || waitForAim || !synced || blockAll);
+                    TickSequences(nowMs,waitForAim || !synced || blockAll);
                 // Focus loss suspends every rule, including rows exempt from the
                 // manual pause key. Never send a background activation in this mode.
-                if(blockAll){
+                if(blockAll || RegularBlock!=null){
                     foreach(Slot slot in slots){
                         Release(slot);
                         slot.Paused=true;
@@ -835,6 +854,7 @@ namespace KeyWindow
         public void Stop()
         {
             Running = false;
+            RegularResumeRequired=false;
             CloseHud();
             FocusPaused=false;
             Probing = false;

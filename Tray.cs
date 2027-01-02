@@ -22,7 +22,7 @@ namespace KeyWindow
         Icon unboundIcon;
         ContextMenuStrip trayMenu;
         ToolStripMenuItem trayTitle,trayStatus,pauseItem,stopItem,recoverItem,scheduleItem,cancelItem,filesItem;
-        ToolStripMenuItem updateItem,hudItem;
+        ToolStripMenuItem updateItem,hudItem,resumeRegularItem;
         readonly StopSchedule schedule=new StopSchedule();
         // A return belongs to one binding, never to a title or a future game.
         Target scheduledGame;
@@ -113,12 +113,19 @@ namespace KeyWindow
             hudItem=new ToolStripMenuItem("화면 인식 설정…",null,delegate{EditHudSettings();});
             trayMenu.Items.Add(hudItem);
             pauseItem=new ToolStripMenuItem("일시정지",null,delegate{ToggleTrayPause(clock.ElapsedMilliseconds);});
+            resumeRegularItem=new ToolStripMenuItem("일반 동작 재개",null,delegate{
+                if(!Active || trayPaused || !engine.RegularResumeRequired || busy || CheckScheduledStop(clock.ElapsedMilliseconds))return;
+                engine.ResumeRegular();
+                activity.Write("트레이","일반 동작 재개 요청");
+                UpdateView();
+            }){Visible=false};
             stopItem=new ToolStripMenuItem("중지",null,delegate{
                 if(!Active && !Returning)return;
                 Stop("트레이에서 중지했습니다.","트레이 중지");
                 ResetSample();
             });
             recoverItem=new ToolStripMenuItem("게임 창 복구",null,delegate{RecoverFromTray();});
+            trayMenu.Items.Add(resumeRegularItem);
             trayMenu.Items.Add(pauseItem);
             trayMenu.Items.Add(stopItem);
             trayMenu.Items.Add(recoverItem);
@@ -161,7 +168,8 @@ namespace KeyWindow
             if(ProtectingReturn)return "귀환 보호 중";
             if(engine.WaitingForWindow)return engine.WaitStatus;
             if(engine.FocusPaused)return "게임 복귀 대기";
-            if(engine.HudBlock!=null)return engine.HudBlock;
+            if(engine.RegularBlock!=null)return engine.SequenceCount==0 ? engine.RegularBlock :
+                "연속 실행 중 · "+engine.RegularBlock;
             return state.Text;
         }
         string ScheduleText(long now)
@@ -184,6 +192,7 @@ namespace KeyWindow
             trayStatus.Text=status;
             trayStatus.Tag=!Active ? Muted : paused ? Amber : Accent;
             pauseItem.Text=trayPaused ? "재개" : "전체 일시정지";
+            resumeRegularItem.Visible=Active && !trayPaused && engine.RegularResumeRequired;
             pauseItem.Enabled=Active;
             stopItem.Enabled=Active || Returning;
             stopItem.Text=Returning ? "귀환 취소" : "중지";

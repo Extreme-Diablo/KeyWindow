@@ -36,7 +36,8 @@ namespace KeyWindow
         {
             if(Disposing || IsDisposed)return;
             string status=valid ? TrayState() : "설정 확인";
-            if(Active && !paused && !engine.SequenceOnly && engine.SequenceCount>0)status="일반 키와 연속 키 실행 중";
+            if(Active && !paused && !engine.SequenceOnly && engine.RegularBlock==null && engine.SequenceCount>0)
+                status="일반 키와 연속 키 실행 중";
             view.Status.Text=status;
             view.Status.SetTone(paused || !valid ? Amber : Active ? Accent : Ink);
             view.ProfileName.Text=Text;

@@ -172,6 +172,7 @@ namespace KeyWindow
                 using(var receiver=new ReceiverForm()){
                     Get<Timer>(m,"timer").Stop();
                     var profile=TestProfiles.WithRules();
+                    profile.Stops.Add(Keys.Menu);
                     profile.Sequences.Add(new KeySequence{Slot=1,Trigger=Keys.F5,Steps={
                         new SequenceStep{Key=Keys.A,WaitMs=100},new SequenceStep{Key=Keys.B,WaitMs=200}}});
                     profile.Sequences.Add(new KeySequence{Slot=2,Trigger=Keys.F6,Steps={new SequenceStep{Key=Keys.C,WaitMs=300}}});
@@ -197,37 +198,65 @@ namespace KeyWindow
                     RejectDuplicate(extra[3],Keys.F1,note,"Additional start rejects primary start");
                     RejectDuplicate(stops[0],Keys.X,note,"Stop rejects pause");
                     RejectDuplicate(pauses[0],Keys.D4,note,"Pause rejects a held action");
-                    RejectDuplicate(rules[0].Key,Keys.F5,note,"Action rejects a sequence trigger");
+                    RejectDuplicate(rules[0].Key,Keys.W,note,"Action rejects a pause");
                     RejectDuplicate(rules[1].Key,Keys.D1,note,"Action rejects another action");
                     RejectDuplicate(triggers[0],Keys.F10,note,"Sequence trigger rejects an additional start");
-                    RejectDuplicate(triggers[0],Keys.F6,note,"Sequence trigger rejects another trigger");
+                    RejectDuplicate(triggers[0],Keys.F2,note,"Sequence trigger rejects a stop");
+                    RejectDuplicate(start,Keys.A,note,"Primary start rejects a sequence step");
+                    RejectDuplicate(extra[1],Keys.F5,note,"Additional start rejects a sequence trigger");
+                    RejectDuplicate(stops[0],Keys.F6,note,"Stop rejects a sequence trigger");
                     RejectDuplicate(stops[1],Keys.B,note,"Stop rejects a sequence step");
                     Expect(!Get<bool>(m,"dirty"),"Rejected assignments leave the saved profile unmodified");
 
                     var first=m.ReadEditor().Sequences[0];
                     var find=typeof(MainForm).GetMethod("KeyConflict",Private);
                     using(var d=new SequenceDialog(1,first.Trigger,first.Steps,
-                        (key,step)=>(string)find.Invoke(m,new object[]{key,triggers[0],step,0}))){
+                        key=>(string)find.Invoke(m,new object[]{key,triggers[0]}))){
                         var trigger=Get<KeyField>(d,"trigger");
                         var message=Get<Label>(d,"message");
                         d.AddLine(Keys.None,75);
                         var steps=Get<Panel>(d,"rows").Controls.OfType<KeyField>().OrderBy(c=>c.Top).ToArray();
-                        RejectDuplicate(trigger,Keys.A,message,"Dialog trigger rejects its own step");
-                        RejectDuplicate(trigger,Keys.C,message,"Dialog trigger rejects another sequence's step");
-                        RejectDuplicate(trigger,Keys.D4,message,"Dialog trigger rejects a regular action");
-                        RejectDuplicate(trigger,Keys.F6,message,"Dialog trigger rejects another trigger");
-                        RejectDuplicate(steps[0],Keys.F5,message,"First step rejects its own trigger");
-                        RejectDuplicate(steps[1],Keys.F6,message,"Second step rejects another trigger");
+                        RejectDuplicate(trigger,Keys.F1,message,"Dialog trigger rejects the primary start");
+                        RejectDuplicate(trigger,Keys.LMenu,message,"Dialog trigger rejects a sided variant of a generic stop");
                         RejectDuplicate(steps[2],Keys.F11,message,"Added step rejects an additional start");
                         RejectDuplicate(steps[2],Keys.F2,message,"Added step rejects a stop");
-                        RejectDuplicate(steps[2],Keys.W,message,"Added step rejects a pause");
-                        Assign(steps[2],Keys.D4);
-                        Expect(d.ReadSequence().Steps.Last().Key==Keys.D4,"Sequence step may reuse an active regular action");
+                        foreach(var key in new[]{Keys.A,Keys.C,Keys.D4,Keys.F6,Keys.W}){
+                            Assign(trigger,key);
+                            Assign(steps[2],key);
+                            var result=d.ReadSequence();
+                            Expect(result.Trigger==key && result.Steps.Last().Key==key,
+                                "Dialog trigger and step can share "+key+" with each other and existing assignments");
+                        }
+                        Assign(trigger,Keys.F5);
                         Assign(steps[2],Keys.A);
                         var sequence=d.ReadSequence();
                         Expect(sequence.Trigger==Keys.F5 && sequence.Steps.Select(s=>s.Key).SequenceEqual(new[]{Keys.A,Keys.B,Keys.A})
                             && sequence.Steps.Last().WaitMs==75,"A-B-A repeated output steps accepted with their own waits");
                     }
+                    Assign(rules[0].Key,Keys.F5);
+                    Assign(rules[1].Key,Keys.A);
+                    Expect(rules[0].Key.Value==Keys.F5 && rules[1].Key.Value==Keys.A,
+                        "Regular actions may reuse an existing trigger and step");
+                    Assign(pauses[2],Keys.F6);
+                    Assign(pauses[3],Keys.C);
+                    Expect(pauses[2].Value==Keys.F6 && pauses[3].Value==Keys.C,
+                        "Pauses may reuse an existing trigger and step");
+                    RejectDuplicate(pauses[4],Keys.F6,note,"A shared trigger still blocks a second pause");
+                    RejectDuplicate(rules[0].Key,Keys.C,note,"A step shared with a pause still blocks a regular action");
+                    foreach(var key in new[]{Keys.X,Keys.D4,Keys.C,Keys.F6}){
+                        Assign(triggers[0],key);
+                        Expect(triggers[0].Value==key,"Main form trigger can share "+key+" with existing assignments");
+                    }
+                    pauses[4].Value=Keys.ControlKey;
+                    Assign(triggers[0],Keys.LControlKey);
+                    RejectDuplicate(stops[0],Keys.RControlKey,note,"A generic pause still blocks a sided stop");
+                    m.WriteFile(file);
+                    m.Display(Profile.Read(file),file);
+                    var shared=m.ReadEditor();
+                    Expect(shared.Pauses.SequenceEqual(new[]{Keys.X,Keys.W,Keys.F6,Keys.C,Keys.ControlKey}) &&
+                        shared.Sequences[0].Trigger==Keys.LControlKey && shared.Sequences[1].Trigger==Keys.F6 &&
+                        shared.Sequences[1].Steps.Single().Key==Keys.C && !Get<bool>(m,"dirty"),
+                        "Shared triggers, steps and generic pause modifiers survive editor save and reload");
                     Bind(m,receiver);
                     long now=0;
                     foreach(Keys key in assigned){

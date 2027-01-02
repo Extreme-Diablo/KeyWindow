@@ -45,7 +45,7 @@ namespace KeyWindow
         static void Freshness()
         {
             var feed=new HudFeed(new HudSettings());
-            Check(feed.BlockReason(0)!=null,"No frame blocks the first input");
+            Check(feed.BlockReason(0)!=null,"No frame blocks the first regular input");
             feed.Publish(HudReading.Field,100,true);
             feed.Publish(HudReading.Uncertain,300,true);
             feed.Publish(HudReading.Field,299,true);
@@ -439,51 +439,119 @@ namespace KeyWindow
                     return source=new TestHud{Block="waiting",Center=true};
                 };
                 engine.StartSequence(seq,0);
-                Check(engine.Running && engine.Count==0 && engine.Progress(seq,0).Value.Paused,
-                    "Starting a standalone sequence cannot leak its first press");
+                Check(engine.SequenceOnly && engine.PressCount(Keys.A)==1 && engine.Progress(seq,0).Value.Down,
+                    "A standalone sequence starts before the first frame");
                 engine.Start(10);
-                Check(engine.Count==0 && opens==1 && engine.HudBlock=="waiting",
-                    "Adding regular keys also waits for the same capture");
+                Check(engine.Count==1 && opens==1 && engine.HudBlock=="waiting",
+                    "Adding regular keys waits for capture without restarting the sequence");
+                engine.Tick(20,false);
                 source.Block=null;
                 engine.Tick(100,false);
-                Check(engine.FourHeld && engine.PressCount(Keys.A)==1 && engine.CenterHud==true,
-                    "First field reading starts both paths");
+                Check(engine.FourHeld && engine.Progress(seq,100).Value.RemainingMs==20 && engine.CenterHud==true,
+                    "First field reading starts regular keys without resetting the sequence wait");
                 engine.Tick(120,false);
                 source.Block="town";
+                engine.Tick(130,false);
+                Check(!engine.FourHeld && engine.Progress(seq,130).Value.Down && engine.PressCount(Keys.B)==1,
+                    "Town releases exempt regular holds without cutting short a sequence press");
                 engine.Tick(140,false);
                 int count=engine.Count;
-                engine.Tick(2000,false);
-                Check(!engine.FourHeld && engine.Count==count && engine.Progress(seq,2000).Value.RemainingMs==80,
-                    "Town releases exempt holds and freezes sequence delays");
-                source.Block=null;
+                engine.Tick(239,false);
+                Check(engine.Count==count && engine.Progress(seq,239).Value.RemainingMs==1,
+                    "Sequence wait keeps its deadline in town");
+                engine.Tick(240,false);
+                Check(engine.Count==count+1 && engine.PressCount(Keys.A)==2 && engine.HudBlock=="town",
+                    "Only the sequence repeats in town");
+                engine.Tick(260,false);
+                count=engine.Count;
                 focus=false;
+                engine.Tick(280,false);
                 engine.Tick(2100,false);
-                Check(engine.FocusPaused && engine.Count==count && source.Closed && engine.HudStatus==null,
-                    "Direct play drops capture and stays paused when focus is lost");
+                Check(engine.FocusPaused && engine.Count==count && source.Closed && engine.HudStatus==null &&
+                    engine.Progress(seq,2100).Value.RemainingMs==80,
+                    "Direct play drops capture and freezes the sequence on focus loss");
                 focus=true;
                 engine.Tick(2190,false);
-                Check(opens==2 && engine.Count==count && engine.HudBlock=="waiting",
-                    "Direct play waits for a new reading after focus returns");
+                engine.Tick(2269,false);
+                Check(opens==2 && engine.Count==count && engine.HudBlock=="waiting" &&
+                    engine.Progress(seq,2269).Value.RemainingMs==1,
+                    "Focus return resumes the remaining wait before any new frame");
+                engine.Tick(2270,false);
+                Check(engine.Count==count+1 && engine.PressCount(Keys.B)==2,
+                    "The next sequence step runs at its remaining deadline");
                 source.Block=null;
                 source.Center=false;
-                engine.Tick(2200,false);
-                engine.Tick(2279,false);
-                Check(engine.FourHeld && engine.FourCount==2 && engine.PressCount(Keys.B)==0 &&
-                    engine.CenterHud==false,"Left HUD resumes ordinary holds and the remaining sequence wait");
                 engine.Tick(2280,false);
-                Check(engine.PressCount(Keys.B)==1,"The next sequence step runs at its remaining deadline");
+                Check(engine.FourHeld && engine.FourCount==2 && engine.CenterHud==false,
+                    "Left HUD resumes ordinary holds");
                 engine.Tick(2290,false,false,true);
                 count=engine.Count;
                 engine.Tick(2600,false,false,true);
-                Check(source.Closed && !engine.FourHeld && engine.Count==count && opens==2,
+                Check(source.Closed && !engine.FourHeld && engine.Count==count && opens==2 &&
+                    engine.Progress(seq,2600).Value.Paused && !engine.Progress(seq,2600).Value.Down,
                     "Tray pause disposes capture and holds all keys up");
                 engine.Tick(2700,false);
-                Check(opens==3 && engine.Count==count,"Tray resume requires a fresh positive");
+                engine.Tick(2800,false);
+                Check(opens==3 && engine.Count==count+1 && engine.PressCount(Keys.A)==3 && !engine.FourHeld,
+                    "Tray resume restarts the sequence while regular keys wait for a fresh frame");
                 engine.Stop();
                 Check(source.Closed && !engine.Running,"Stopping releases capture without waiting for another frame");
                 engine.Start(3000);
                 Check(opens==4 && engine.Count==0,"Starting ordinary keys alone also waits for capture");
+                source.Block="town";
+                engine.StartSequence(seq,3010);
+                engine.Tick(3010,false);
+                Check(engine.Count==1 && engine.PressCount(Keys.A)==1 && engine.HudBlock=="town",
+                    "A sequence can start while regular keys are already waiting in town");
+                engine.StartSequence(seq,3020);
+                engine.Tick(3400,false);
+                Check(engine.Running && !engine.IsSequenceRunning(seq) && engine.Count==1,
+                    "Toggling the sequence off leaves regular keys waiting in town");
                 engine.Stop();
+                Application.DoEvents();
+            }
+        }
+
+        static void SequenceGuards()
+        {
+            using(var receiver=new ReceiverForm()){
+                var profile=TestProfiles.WithRules();
+                profile.MinPress=profile.MaxPress=20;
+                var seq=new KeySequence{Slot=1,Trigger=Keys.F5,Steps={
+                    new SequenceStep{Key=Keys.A,WaitMs=100}}};
+                var source=new TestHud{Reading=HudReading.NoHud,Block=HudSettings.Describe(HudReading.NoHud)};
+                var engine=new Engine(Target.ForTest(receiver.Handle),profile,null,()=>true){OpenHud=()=>source};
+                engine.StartSequence(seq,0);
+                try{
+                    engine.Tick(10,true);
+                    Check(engine.Progress(seq,10).Value.Down && engine.HudBlock==source.Block,
+                        "A pause key does not release an active sequence press with no HUD");
+                    engine.Tick(20,true);
+                    engine.Tick(120,true);
+                    Check(engine.PressCount(Keys.A)==2 && !engine.Progress(seq,120).Value.Paused,
+                        "An entire sequence wait elapses while a pause key is held with no HUD");
+                    engine.Tick(130,false,protectReturn:true);
+                    engine.Tick(500,false,protectReturn:true);
+                    var progress=engine.Progress(seq,500).Value;
+                    Check(progress.Paused && !progress.Down && progress.RemainingMs==100 && engine.Count==2,
+                        "Return protection releases the sequence and preserves the wait");
+                    engine.Tick(600,false,waitForAim:true);
+                    engine.Tick(900,false,waitForAim:true);
+                    Check(engine.Progress(seq,900).Value.Paused && engine.Count==2,
+                        "Aim transfer keeps the sequence suspended after return protection");
+                    engine.Tick(1000,false);
+                    engine.Tick(1100,false);
+                    Check(engine.Progress(seq,1100).Value.Down && engine.Count==3,
+                        "The sequence resumes after both protections clear without a HUD");
+                    source.Reading=HudReading.Death;
+                    source.Block=HudSettings.Describe(HudReading.Death);
+                    source.Action=HudAction.Stop;
+                    engine.Tick(1110,false);
+                    Check(engine.HudRequest==HudAction.Stop && !engine.Progress(seq,1110).Value.Down,
+                        "A confirmed death stop releases the sequence immediately");
+                    engine.Tick(1400,false);
+                    Check(engine.Count==3,"No further presses follow a confirmed death stop");
+                }finally{engine.Stop();}
                 Application.DoEvents();
             }
         }
@@ -501,6 +569,7 @@ namespace KeyWindow
                 PanelPriority();
                 MissingBarInput();
                 Input();
+                SequenceGuards();
                 return 0;
             }catch(Exception e){Console.Error.WriteLine("FAIL "+e);return 1;}
         }

@@ -78,6 +78,12 @@ namespace KeyWindow
                 engine.Start(0);
                 Check(Status(form)=="마을  ·  일시정지" && idle.Closed &&
                     !running.Closed && opens==2 && engine.Count==0,"Actual input status takes priority over the preview");
+                var sequence=new KeySequence{Trigger=Keys.F3,Steps={new SequenceStep{Key=Keys.A,WaitMs=100}}};
+                engine.StartSequence(sequence,1);
+                engine.Tick(1,true);
+                Check(Status(form)=="마을  ·  연속 입력 중" && engine.PressCount(Keys.A)==1 && !engine.FourHeld,
+                    "A regular HUD pause does not label a running sequence as paused");
+                engine.StopSequence(sequence);
                 running.Reading=HudReading.Field;
                 running.Block=null;
                 engine.Tick(10,false);

@@ -551,6 +551,8 @@ namespace KeyWindow
                 manual.Action==HudAction.Pause,"An expired combat grace requests manual resume even between frames");
             manual.Publish(HudReading.Field,2500,true);
             Check(manual.BlockReason(2500)!=null && manual.Action==HudAction.Pause,"A new field frame cannot consume a manual pause");
+            manual.Publish(HudReading.Death,2800,true);
+            Check(manual.Action==HudAction.Stop,"Confirmed death takes priority over a pending regular resume");
         }
         static void Actions()
         {
@@ -559,10 +561,12 @@ namespace KeyWindow
                 using(var f=new MainForm()){
                     Get<Timer>(f,"timer").Stop();
                     var p=TestProfiles.WithRules();
+                    p.Sequences.Add(new KeySequence{Slot=1,Trigger=Keys.X,Steps={
+                        new SequenceStep{Key=Keys.A,WaitMs=100}}});
                     f.Display(p,null);
                     var target=Target.ForTest(receiver.Handle);
                     var test=new TestHud{Action=action,Block="blocked"};
-                    var engine=new Engine(target,p,null,()=>true){OpenHud=()=>test};
+                    var engine=new Engine(target,p,null,()=>true){OpenHud=()=>test.Closed ? new TestHud() : test};
                     typeof(MainForm).GetField("target",Private).SetValue(f,target);
                     typeof(MainForm).GetField("engine",Private).SetValue(f,engine);
                     int alerts=0;
@@ -571,8 +575,26 @@ namespace KeyWindow
                     f.SampleControls(true,k=>false,100);
                     f.SampleControls(true,k=>false,200);
                     bool stopped=action==HudAction.Stop;
-                    Check(engine.Count==0 && engine.Running!=stopped && Get<bool>(f,"trayPaused")!=stopped &&
-                        alerts==(stopped ? 1 : 0) && test.Closed,action+" closes capture and never presses a key");
+                    Check(engine.Count==0 && engine.Running!=stopped && !Get<bool>(f,"trayPaused") &&
+                        alerts==(stopped ? 1 : 0) && test.Closed==stopped && engine.RegularResumeRequired!=stopped,
+                        action+" blocks regular input without simulating a global tray pause");
+                    if(stopped)continue;
+                    typeof(MainForm).GetMethod("BuildTrayMenu",Private).Invoke(f,null);
+                    f.SampleControls(true,k=>k==Keys.X,300);
+                    f.SampleControls(true,k=>false,400);
+                    f.SampleControls(true,k=>false,600);
+                    Check(!engine.FourHeld && engine.PressCount(Keys.A)==2 && f.TaskbarState==4 &&
+                        !f.PreviewInputStatus().paused && f.PreviewInputStatus().status.Contains("연속 실행 중"),
+                        "A shared trigger starts and repeats while regular rules await explicit resume");
+                    typeof(MainForm).GetMethod("RefreshTrayMenu",Private).Invoke(f,new object[]{600L});
+                    var resume=Get<ToolStripMenuItem>(f,"resumeRegularItem");
+                    Check(resume.Available && Get<ToolStripMenuItem>(f,"pauseItem").Text=="전체 일시정지",
+                        "Regular resume and global pause remain separate commands");
+                    resume.PerformClick();
+                    f.SampleControls(true,k=>false,700);
+                    Check(test.Closed && !engine.RegularResumeRequired && engine.FourHeld && engine.SequenceCount==1,
+                        "Regular resume checks a fresh frame without restarting sequences");
+                    engine.Stop();
                 }
             }
         }

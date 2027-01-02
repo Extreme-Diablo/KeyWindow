@@ -357,18 +357,16 @@ namespace KeyWindow
         {
             return string.Join("  →  ",steps.Select(s=>KeyName(s.Key)+(s.WaitMs==0 ? "" : " · "+s.WaitMs+" ms")));
         }
-        readonly Func<Keys,bool,string> conflict;
-        bool Accept(Keys key,bool step)
+        readonly Func<Keys,string> conflict;
+        bool Accept(Keys key)
         {
-            string other=conflict==null ? null : conflict(key,step);
-            if(other==null && step && Profile.Overlaps(trigger.Value,key))other="현재 실행 키";
-            if(other==null && !step && lines.Any(l=>Profile.Overlaps(l.Key.Value,key)))other="현재 연속 키의 단계";
+            string other=conflict==null ? null : conflict(key);
             message.SetTone(other==null ? Muted : Amber);
             message.Text=other==null ? InputHint :
                 "키 중복  ·  "+KeyName(key)+" 키는 ‘"+other+"’에서 이미 사용 중입니다.";
             return other==null;
         }
-        internal SequenceDialog(int index,Keys key,IList<SequenceStep> steps,Func<Keys,bool,string> conflict=null)
+        internal SequenceDialog(int index,Keys key,IList<SequenceStep> steps,Func<Keys,string> conflict=null)
         {
             this.conflict=conflict;
             slot=index;
@@ -380,7 +378,7 @@ namespace KeyWindow
             trigger=new KeyField(this,"연속 실행 키",92,14,72,26);
             trigger.AttachHelp(tip);
             trigger.Value=key;
-            trigger.AcceptKey=k=>Accept(k,false);
+            trigger.AcceptKey=Accept;
             Caption(this,"동작 타입은 한 줄 전체에 적용됩니다.",176,10,272,33,Muted,12);
             Caption(this,"순서",17,57,46,24,Muted,13);
             Caption(this,"동작 키",67,57,78,24,Muted,13);
@@ -412,7 +410,7 @@ namespace KeyWindow
             line.Key=new KeyField(rows,"동작 키",55,0,72,26);
             line.Key.AttachHelp(tip);
             line.Key.Value=key;
-            line.Key.AcceptKey=k=>Accept(k,true);
+            line.Key.AcceptKey=Accept;
             line.Wait=new TimeField(rows,"단계 대기",140,0,119);
             line.Wait.Milliseconds=wait;
             line.Up=ActionButton(rows,"↑",276,0,37,26,delegate { MoveLine(line,-1); });

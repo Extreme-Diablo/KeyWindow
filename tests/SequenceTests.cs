@@ -286,6 +286,42 @@ namespace KeyWindow
             }
             Console.WriteLine("PASS concurrent rows, shared trigger and output keys, zero waits");
         }
+        static void PauseRegularOnly()
+        {
+            using (var r=new Receiver())
+            {
+                var p=Settings();
+                p.Rules[1].Pause=false;
+                var e=r.Bind(p);
+                var seq=Pair(Keys.F5,Keys.A,100,Keys.B,50);
+                e.Start(0);
+                e.StartSequence(seq,5);
+                e.Tick(5,true);
+                r.Expect("D4+ E+ A+ D4-");
+                e.Tick(20,true);
+                e.Tick(24,true);
+                r.Expect("E-");
+                e.Tick(25,true);
+                e.Tick(100,true);
+                e.Tick(120,true);
+                e.Tick(124,true);
+                r.Expect("A- E+ E-");
+                e.Tick(125,true);
+                e.Tick(145,true);
+                e.Tick(194,true);
+                r.Expect("B+ B-");
+                e.Tick(195,true);
+                e.StartSequence(seq,196);
+                e.Tick(196,true);
+                r.Expect("A+ A-");
+                Check(!e.FourHeld && e.Running && e.SequenceCount==0,"A toggle resumed a paused regular row");
+                e.Tick(197,false);
+                e.Stop();
+                r.Expect("D4+ D4-");
+                r.AllUp();
+            }
+            Console.WriteLine("PASS pause keys affect checked rows only, preserving sequence presses, waits and toggles");
+        }
         static void Suspend()
         {
             using (var r=new Receiver())
@@ -293,8 +329,8 @@ namespace KeyWindow
                 var e=r.Bind(Settings());
                 var seq=Pair(Keys.F5,Keys.A,100,Keys.B,50);
                 e.StartSequence(seq,0);
-                e.Tick(5,true);
-                e.Tick(900,true);
+                e.Tick(5,true,suspendAll:true);
+                e.Tick(900,false,suspendAll:true);
                 r.Expect("A+ A-");
                 r.AllUp();
                 e.Tick(1000,false);
@@ -324,7 +360,7 @@ namespace KeyWindow
                 r.Expect("A+ D4+ E+ A- D4- E-");
                 r.AllUp();
             }
-            Console.WriteLine("PASS pause and aim wait release keys, preserve remaining time and defer starts");
+            Console.WriteLine("PASS full pause and aim wait release keys, preserve remaining time and defer starts");
         }
         static void MissingForeground()
         {
@@ -450,6 +486,7 @@ namespace KeyWindow
                     Parallel();
                     SharedRules();
                     Concurrent();
+                    PauseRegularOnly();
                     Suspend();
                     MissingForeground();
                     ExtendedKeys();

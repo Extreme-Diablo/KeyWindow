@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Drawing;
 using System.Windows.Forms;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Linq;
 using System.IO;
 
@@ -11,6 +12,10 @@ namespace KeyWindow
     internal class ReceiverTests
     {
         const BindingFlags Hidden=BindingFlags.Instance|BindingFlags.NonPublic;
+        [DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
+        [DllImport("user32.dll")] static extern IntPtr GetThreadDpiAwarenessContext();
+        [DllImport("user32.dll")] static extern bool AreDpiAwarenessContextsEqual(IntPtr a,IntPtr b);
+        [DllImport("user32.dll")] static extern uint GetDpiForWindow(IntPtr window);
         static T Get<T>(object obj,string name){return (T)obj.GetType().GetField(name,Hidden).GetValue(obj);}
         static void Expect(bool ok,string text)
         {
@@ -87,6 +92,43 @@ namespace KeyWindow
                 Expect(packets.All(m=>m.LParam.ToInt32()==center),
                     "Inactive test clicks stay at the private receiver client center");
             }
+        }
+        static void CheckGameButtonPixels()
+        {
+            // Match the game's per-monitor window and the helper's unaware UI thread.
+            // A saved point exercises the same posting path without moving the real cursor.
+            var previous=SetThreadDpiAwarenessContext(new IntPtr(-3));
+            if(previous==IntPtr.Zero)throw new Exception("Cannot create a per-monitor receiver");
+            try{
+                using(var window=new PrivateGame()){
+                    window.ClientSize=new Size(800,450);
+                    var target=window.Bind();
+                    var first=AimSession.FromPoint(target,new Point(241,137),window.ClientSize);
+                    var next=AimSession.FromPoint(target,new Point(799,449),window.ClientSize);
+                    var sender=new IntPtr(-1);
+                    var receiver=SetThreadDpiAwarenessContext(sender);
+                    if(receiver==IntPtr.Zero)throw new Exception("Cannot set sender DPI context");
+                    try{
+                        Expect(target.Post(Keys.LButton,true,first) &&
+                            AreDpiAwarenessContextsEqual(GetThreadDpiAwarenessContext(),sender) &&
+                            target.Post(Keys.LButton,false,next) &&
+                            AreDpiAwarenessContextsEqual(GetThreadDpiAwarenessContext(),sender),
+                            "Game DOWN and UP restore the helper DPI context");
+                        Expect(target.Post(Keys.LButton,true,next),"The next click accepts a new pixel location");
+                        target.ReleasePendingButtons();
+                        Expect(AreDpiAwarenessContextsEqual(GetThreadDpiAwarenessContext(),sender),
+                            "Pending releases restore the helper DPI context");
+                    }finally{SetThreadDpiAwarenessContext(receiver);}
+                    Application.DoEvents();
+                    int a=(137<<16)|241,b=(449<<16)|799;
+                    Expect(!target.Foreground && !window.Visible && window.Messages==4 &&
+                        window.Buttons.Select(m=>m.Msg).SequenceEqual(new[]{0x201,0x202,0x201,0x202}) &&
+                        window.Buttons.Select(m=>m.LParam.ToInt32()).SequenceEqual(new[]{a,a,b,b}),
+                        "Game clicks preserve client pixels through WM_LBUTTONDOWN and UP at "+
+                        GetDpiForWindow(window.Handle)+" DPI, received "+
+                        string.Join(" ",window.Buttons.Select(m=>(m.LParam.ToInt32()&65535)+","+(m.LParam.ToInt32()>>16))));
+                }
+            }finally{SetThreadDpiAwarenessContext(previous);}
         }
         static void CheckMouseReceiver()
         {
@@ -165,27 +207,36 @@ namespace KeyWindow
                 Sample(m,110,Keys.LButton);
                 Expect(held.Text=="E","LMB releases only checked rows and leaves the unchecked hold alone");
                 Sample(m,150);
+                Sample(m,189);
+                Expect(run.PressCount(Keys.B)==0,"The sequence waits the full 100 ms after releasing A");
+                Sample(m,190);
+                Expect(held.Text.Contains("B") && !run.FourHeld,"B arrives on schedule during the LMB release delay");
+                Sample(m,230);
                 Sample(m,240);
-                Expect(held.Text=="E" && run.FourCount==1,"No automatic press between clicks");
+                Expect(held.Text=="E" && run.FourCount==1,"Checked rows stay paused between clicks");
 
                 // A second click spans the first release's deadline at 300 ms.
                 Sample(m,260,Keys.LButton);
                 Sample(m,300,Keys.LButton);
                 Sample(m,310);
+                Sample(m,330);
+                Sample(m,370);
                 Sample(m,459);
                 var progress=run.Progress(p.Sequences[0],459).Value;
                 Expect(held.Text=="E" && run.FourCount==1 && run.PressCount(Keys.E)==1 &&
-                    progress.Paused && progress.RemainingMs==80,"The last LMB release keeps the run paused through 149 ms");
+                    !progress.Paused && progress.RemainingMs==11 && run.PressCount(Keys.A)==2,
+                    "Only checked rows stay paused through 149 ms after the last LMB release");
                 Sample(m,460);
-                Expect(run.FourHeld && run.FourCount==2 && !run.Progress(p.Sequences[0],460).Value.Paused,
-                    "Resume exactly 150 ms after the second LMB release");
+                Expect(run.FourHeld && run.FourCount==2 && run.Progress(p.Sequences[0],460).Value.RemainingMs==10,
+                    "The checked hold resumes after 150 ms without changing the sequence deadline");
+                Sample(m,470);
+                Expect(held.Text.Contains("B") && run.PressCount(Keys.B)==2,"The sequence keeps its original loop timing");
                 Sample(m,489);
                 Expect(run.PressCount(Keys.D1)==1,"The configured row delay starts after the LMB pause");
                 Sample(m,490);
-                Sample(m,539);
-                Expect(run.PressCount(Keys.D1)==2 && run.PressCount(Keys.B)==0,"Regular delay and remaining sequence wait are independent");
-                Sample(m,540);
-                Expect(held.Text.Contains("B"),"The next sequence key arrives after the remaining 80 ms");
+                Expect(run.PressCount(Keys.D1)==2,"The checked repeat resumes after its own additional delay");
+                Sample(m,510);
+                Sample(m,530);
 
                 Sample(m,560,Keys.LButton);
                 Sample(m,580,Keys.LButton,Keys.X);
@@ -209,6 +260,60 @@ namespace KeyWindow
                 Sample(m,990);
                 Expect(run.FourHeld && run.FourCount==2,"Windowed background input clears the foreground pause delay");
                 Sample(m,1010,Keys.F2);
+            }
+        }
+        static void CheckSharedPauseKeys()
+        {
+            using(var r=new ReceiverForm())
+            using(var m=new MainForm()){
+                Get<Timer>(m,"timer").Stop();
+                var p=Profile.Empty();
+                p.Pauses.AddRange(new[]{Keys.X,Keys.W,Keys.LButton});
+                p.MinPress=p.MaxPress=40;
+                p.Rules.Add(new KeyRule{Key=Keys.D4,Hold=true,Pause=true});
+                p.Sequences.Add(new KeySequence{Slot=1,Trigger=Keys.X,Steps={
+                    new SequenceStep{Key=Keys.LButton,WaitMs=50},new SequenceStep{Key=Keys.W,WaitMs=100}}});
+                p.Sequences.Add(new KeySequence{Slot=2,Trigger=Keys.F3,Steps={
+                    new SequenceStep{Key=Keys.A,WaitMs=50}}});
+                p.Sequences.Add(new KeySequence{Slot=3,Trigger=Keys.F3,Steps={
+                    new SequenceStep{Key=Keys.F3,WaitMs=50}}});
+                p.Sequences.Add(new KeySequence{Slot=4,Trigger=Keys.F3,Steps={
+                    new SequenceStep{Key=Keys.RButton,WaitMs=50}}});
+                m.Display(p,null);
+                var target=Target.ForTest(r.Handle);
+                typeof(MainForm).GetField("receiver",Hidden).SetValue(m,r);
+                typeof(MainForm).GetField("target",Hidden).SetValue(m,target);
+                var held=Get<Label>(r,"held");
+                Sample(m,0);
+                Sample(m,10,Keys.X);
+                var run=Get<Engine>(m,"engine");
+                Expect(run!=null && run.SequenceOnly && held.Text=="LMB",
+                    "A trigger shared with a pause key starts a standalone sequence");
+                Sample(m,50,Keys.X,Keys.W);
+                Sample(m,100,Keys.X,Keys.W);
+                Expect(held.Text=="W" && run.PressCount(Keys.W)==1,
+                    "A held pause key can also be a sequence step while the trigger stays down");
+                Sample(m,110);
+                Sample(m,120,Keys.X);
+                Expect(!run.Running && held.Text=="—","The shared trigger toggles off and releases the active step");
+
+                Sample(m,200);
+                Sample(m,210,Keys.F1);
+                run=Get<Engine>(m,"engine");
+                Sample(m,220,Keys.LButton,Keys.X);
+                Expect(!run.FourHeld && held.Text=="LMB" && run.SequenceCount==1,
+                    "A shared trigger pauses the checked hold but still sends the held mouse button as a step");
+                Sample(m,230);
+                Sample(m,240,Keys.F3);
+                Expect(held.Text.Contains("A") && run.PressCount(Keys.F3)==1 && run.PressCount(Keys.RButton)==1 &&
+                    run.SequenceCount==4 && !run.FourHeld,
+                    "A shared trigger starts keyboard, same-key and mouse rows during the 150 ms delay");
+                Sample(m,250);
+                Sample(m,260,Keys.F3);
+                Expect(held.Text=="—" && run.SequenceCount==1 && !run.FourHeld,
+                    "Toggling off during the pause delay stops all rows sharing the trigger and leaves the other running");
+                Sample(m,270,Keys.F2);
+                Expect(!run.Running && !target.Foreground,"Stop still ends all input without activating the receiver");
             }
         }
         static void SampleDrag(MainForm m,long now,bool inside,params Keys[] buttons)
@@ -367,33 +472,25 @@ namespace KeyWindow
                 Sample(m,50);
                 Expect(held.Text=="—" && status[0].Text.Contains("2/2  B") && status[0].Text.Contains("300 ms"),"Wait starts at key-up");
                 Sample(m,150,Keys.X);
-                string frozen=status[0].Text;
-                Sample(m,550,Keys.X);
-                Expect(frozen.Contains("일시정지") && frozen.Contains("200 ms") && frozen==status[0].Text,
-                    "Paused receiver freezes the remaining time");
-                Sample(m,600);
-                Sample(m,749);
-                Expect(frozen==status[0].Text,"Keyboard release preserves the sequence wait through 149 ms");
-                Sample(m,750);
-                Expect(status[0].Text.Contains("200 ms") && !status[0].Text.Contains("일시정지"),
-                    "Keyboard pause ends 150 ms after X release");
-                Sample(m,900);
-                Expect(status[0].Text.Contains("50 ms") && !status[0].Text.Contains("일시정지"),"Resume preserves remaining wait");
-                Sample(m,950,Keys.F7);
+                Expect(status[0].Text.Contains("반복 중") && status[0].Text.Contains("200 ms"),
+                    "A standalone sequence keeps counting down while X is held");
+                Sample(m,349,Keys.X);
+                Expect(status[0].Text.Contains("1 ms") && held.Text=="—","X does not shorten or freeze the wait");
+                Sample(m,350,Keys.X,Keys.F7);
                 Expect(status[0].Text.Contains("2/2  B 누름") && status[3].Text.Contains("1/2  Q 누름") &&
-                    held.Text.Contains("B") && held.Text.Contains("Q"),"Two simultaneous sequence indicators match received keys");
-                Sample(m,990);
-                Sample(m,1190);
+                    held.Text.Contains("B") && held.Text.Contains("Q"),"A second loop starts as the first advances while X is held");
+                Sample(m,390);
+                Sample(m,590);
                 Expect(status[0].Text.Contains("1/2  A") && status[0].Text.Contains("300 ms") &&
                     status[3].Text.Contains("2/2  R 누름") && Get<Label>(r,"recent").Text=="A  →  B  →  Q  →  R",
                     "Receiver shows the loop boundary, independent step and recent key order");
-                Sample(m,1200,Keys.F7);
+                Sample(m,600,Keys.F7);
                 Expect(status[3].Text=="준비" && status[0].Text.Contains("반복 중"),"Toggling a row off clears only its own progress");
-                m.SampleControls(false,k=>k==Keys.F2,1210);
+                m.SampleControls(false,k=>k==Keys.F2,610);
                 Application.DoEvents();
                 Expect(status[0].Text.Contains("반복 중") && Get<Engine>(m,"engine").Running,
                     "A standalone sequence ignores F2 outside the receiver");
-                Sample(m,1220);Sample(m,1230,Keys.F2);
+                Sample(m,620);Sample(m,630,Keys.F2);
                 Expect(status[0].Text=="준비" && held.Text=="—","F2 in the receiver clears progress and releases the keys");
                 Get<Choice[]>(m,"modes")[0].SelectedIndex=1;
                 Expect(status[0].Text=="해제" && preview[0].Text.Contains("B"),"Receiver reflects editor changes without reopening");
@@ -464,7 +561,7 @@ namespace KeyWindow
         {
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
-            try{Check();CheckExample();CheckSavedGame();CheckButtonMessages();CheckMouseReceiver();CheckPauseResumeDelay();CheckPauseDrag();return 0;}
+            try{Check();CheckExample();CheckSavedGame();CheckButtonMessages();CheckGameButtonPixels();CheckMouseReceiver();CheckPauseResumeDelay();CheckSharedPauseKeys();CheckPauseDrag();return 0;}
             catch(Exception e){Console.Error.WriteLine(e);return 1;}
         }
     }

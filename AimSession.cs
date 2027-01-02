@@ -215,28 +215,35 @@ namespace KeyWindow
             if(!ClientToScreen(w,ref p))throw new InvalidOperationException("게임 화면 위치를 확인하지 못했습니다.");
             return p;
         }
-        // Only read the desktop cursor for direct play. Background clicks use
-        // the saved client point even when the window has been moved off screen.
+        // Keep physical client pixels through PostMessage, including a later UP.
+        // The private WinForms receiver instead uses the helper's logical units.
+        internal struct ButtonDpiScope : IDisposable
+        {
+            readonly IntPtr previous;
+            internal ButtonDpiScope(Target target)
+            {
+                previous=target.Demo ? IntPtr.Zero : EnterPixels();
+            }
+            public void Dispose()
+            {
+                if(previous!=IntPtr.Zero)SetThreadDpiAwarenessContext(previous);
+            }
+        }
+        // Called inside ButtonDpiScope. Background clicks use the saved client
+        // point even when the window has been moved off screen.
         internal static Point? ButtonPoint(Target t,AimSession saved)
         {
-            // The in-process WinForms receiver uses the helper's logical units.
             if(t.Demo){
                 var size=SizeOf(t.Window);
                 return new Point(size.Width/2,size.Height/2);
             }
-            if(!t.Foreground && saved==null)return null;
-            var dpi=EnterPixels();
-            try{
-                if(!t.Foreground){
-                    if(saved==null || saved.target!=t || t.Switching)return null;
-                    if(!t.Minimized){
-                        var current=SizeOf(t.Window);
-                        if(!t.Minimized)saved.area.Observe(current,saved.aim);
-                    }
-                    return saved.aim;
-                }
-                return CursorPoint(t);
-            }finally{SetThreadDpiAwarenessContext(dpi);}
+            if(t.Foreground)return CursorPoint(t);
+            if(saved==null || saved.target!=t || t.Switching)return null;
+            if(!t.Minimized){
+                var current=SizeOf(t.Window);
+                if(!t.Minimized)saved.area.Observe(current,saved.aim);
+            }
+            return saved.aim;
         }
         static Point? CursorPoint(Target t)
         {

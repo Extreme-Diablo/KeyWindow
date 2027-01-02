@@ -110,9 +110,10 @@ namespace KeyWindow
             var raw=hud ?? reading;
             history.Record(frameMs,raw,reading,
                 raw==HudReading.NoHud || raw==HudReading.BarMissing ? (bool?)null : center,consecutive);
-            // Stop and explicit-resume pauses are latched until the input loop
-            // consumes them and closes the monitor. Observation still gets raw samples.
-            if(Action!=HudAction.None)return;
+            // A regular-only pause keeps the monitor live for sequences and
+            // return protection. A confirmed death can still stop the session.
+            if(Action==HudAction.Stop || (Action==HudAction.Pause &&
+                !(reading==HudReading.Death && settings.StopOnDeath)))return;
             bool pause=settings.Pauses(reading);
             // Never delay a field reading. A transient negative may retain an existing
             // permission, but it cannot grant permission at startup or after a stale feed.

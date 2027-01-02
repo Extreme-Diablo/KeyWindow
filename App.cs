@@ -565,7 +565,7 @@ namespace KeyWindow
                 tip.SetToolTip(rules[i].Pause,"잠시 멈춤 키를 모두 놓은 뒤 "+PauseResumeDelayMs+"ms 동안 더 멈춥니다.\n다시 누르면 마지막으로 놓은 시점부터 기다립니다.");
                 tip.SetToolTip(rules[i].Delay,"시작 또는 일시정지 해제 후 첫 입력까지 기다리는 시간입니다.\n잠시 멈춤 키를 놓으면 공통 대기 시간 "+PauseResumeDelayMs+"ms 후에 이 지연을 적용합니다.");
             }
-            g=new Frame(editor,"연속 키  (실행 키는 대상 창에서만 작동 · 해제 시 순서 유지)",130,335,516,179);
+            g=new Frame(editor,"연속 키  (화면 인식 일시정지와 잠시 멈춤 키의 영향 없음)",130,335,516,179);
             Header(g,"실행 키",11,72);Header(g,"동작 타입",91,97);Header(g,"입력 순서  ·  뗀 후 대기",196,212);
             for(int i=0;i<steps.Length;i++)
             {
@@ -746,27 +746,25 @@ namespace KeyWindow
             if(interrupted)NotifyProblem("입력 중지","Windows 세션이 변경되었습니다.");
         }
         void Header(Control p,string text,int x,int w){Caption(p,text,x,22,w,26,Ink,13);}
-        IEnumerable<KeyField> ControlKeys()
+        // Sequence triggers and steps conflict only with start/stop keys, in either assignment order.
+        string KeyConflict(Keys key,KeyField current)
         {
-            return new[]{start}.Concat(extraStarts).Concat(stops).Concat(pauses).Concat(triggers);
-        }
-        // Ordered steps may reuse output keys. Only commands must stay distinct from those steps.
-        string KeyConflict(Keys key,KeyField current,bool step,int editing=-1)
-        {
-            var fields=ControlKeys();
-            if(!step)fields=fields.Concat(rules.Select(r=>r.Key));
+            var fields=new[]{start}.Concat(extraStarts).Concat(stops);
+            bool startOrStop=fields.Contains(current);
+            if(!triggers.Contains(current))fields=fields.Concat(pauses).Concat(rules.Select(r=>r.Key));
+            if(startOrStop)fields=fields.Concat(triggers);
             foreach(var f in fields)
                 if(f!=current && Profile.Overlaps(f.Value,key))return f.AccessibleName;
-            if(!step && !rules.Any(r=>r.Key==current))
+            if(startOrStop)
                 for(int i=0;i<steps.Length;i++)
-                    if(i!=editing && steps[i].Any(s=>Profile.Overlaps(s.Key,key)))return "연속 키 "+(i+1)+" 단계";
+                    if(steps[i].Any(s=>Profile.Overlaps(s.Key,key)))return "연속 키 "+(i+1)+" 단계";
             return null;
         }
         void HelpKey(KeyField k)
         {
             k.AttachHelp(tip);
             k.AcceptKey=delegate(Keys key){
-                string other=KeyConflict(key,k,false);
+                string other=KeyConflict(key,k);
                 if(other==null)return true;
                 SetNote("키 중복  ·  "+KeyName(key)+" 키는 ‘"+other+"’에서 이미 사용 중입니다.",true);
                 return false;
@@ -793,8 +791,7 @@ namespace KeyWindow
             if(Active)return;
             busy=true;
             try{
-                using(var d=new SequenceDialog(i+1,triggers[i].Value,steps[i],
-                    (key,step)=>KeyConflict(key,triggers[i],step,i))){
+                using(var d=new SequenceDialog(i+1,triggers[i].Value,steps[i],key=>KeyConflict(key,triggers[i]))){
                     if(d.ShowDialog(this)!=DialogResult.OK)return;
                     ApplySequence(i,d.Result);
                 }
@@ -1368,10 +1365,10 @@ namespace KeyWindow
                 if(starting)engine=CreateEngine(display);
                 engine.Start(now,aim!=null && aim.Waiting);
                 if(starting)RunStarted(now);
-                paused=engine.FocusPaused || engine.WaitingForWindow || engine.HudBlock!=null;
+                paused=InputPaused(false);
                 activity.Write("시작",(fromKey ? KeyName(startKey) : "반복 시작 버튼")+" · "+RunInfo());
                 if(engine.FocusPaused)activity.Write("일시정지","게임 활성화 대기");
-                else if(engine.HudBlock!=null)activity.Write("일시정지",engine.HudBlock);
+                else if(engine.RegularBlock!=null)activity.Write(paused ? "일시정지" : "일반 동작 대기",engine.RegularBlock);
                 UpdateView();
                 return true;
             }catch(Exception e){Fail(e);UpdateView();return false;}
@@ -1546,19 +1543,25 @@ namespace KeyWindow
             string text=parkingError ?? (error || (!Active && showNotice) ? notice : label);
             if(!error && Active && !engine.ForegroundOnly && aim!=null && TextRenderer.MeasureText(text,meter.Font).Width>meter.Width){
                 string phase=trayPaused ? "트레이에서 재개" : ProtectingReturn ? "귀환 보호 중" :
-                    engine.WaitingForWindow ? engine.WaitStatus : engine.HudBlock ?? mode;
+                    engine.WaitingForWindow ? engine.WaitStatus : engine.RegularBlock ?? mode;
                 text=phase+" · "+aim.Status;
             }
             meter.Text=text;
             string hint=parkingError ?? (Active || string.IsNullOrEmpty(notice) ? label : notice);
             if(tip.GetToolTip(meter)!=hint)tip.SetToolTip(meter,hint);
         }
+        bool InputPaused(bool pauseKey)
+        {
+            return trayPaused || ProtectingReturn || engine.FocusPaused || engine.WaitingForWindow ||
+                (engine.SequenceCount==0 && (pauseKey || engine.RegularBlock!=null));
+        }
         void UpdateView()
         {
             bool ready=target!=null,running=Active;
             if(!running){paused=false;RunEnded();}
             string stop=valid ? KeyName(profile.Stops[0]) : "";
-            state.Text=Returning ? "귀환 요청" : running ? paused ? "일시정지" : engine.SequenceOnly ? "연속 실행 중" : "실행 중" :
+            state.Text=Returning ? "귀환 요청" : running ? paused ? "일시정지" :
+                engine.SequenceOnly || engine.RegularBlock!=null ? "연속 실행 중" : "실행 중" :
                 !valid ? "설정 확인" : ready ? "준비" : "대상 미지정";
             state.SetTone(running ? Accent : !valid ? Amber : Muted);
             modified.Text=dirty ? "저장 안 됨" : "";
@@ -1680,7 +1683,7 @@ namespace KeyWindow
                         if(sameContext && !pressed.Contains(key) && stopKey==Keys.None)stopKey=key;
                     }
                     foreach(var s in profile.Sequences)
-                        if(s.Type==0 && held(s.Trigger))down.Add(s.Trigger);
+                        if(s.Type==0 && !down.Contains(s.Trigger) && held(s.Trigger))down.Add(s.Trigger);
                     if(returnKey!=Keys.None && !down.Contains(returnKey) && held(returnKey))down.Add(returnKey);
                 }
                 var last=new HashSet<Keys>(pressed);
@@ -1716,18 +1719,20 @@ namespace KeyWindow
                 if(target==null)return;
                 foreach(var seq in profile.Sequences){
                     if(trayPaused || ProtectingReturn || seq.Type!=0)continue;
-                    if(!sameContext || !down.Contains(seq.Trigger) || last.Contains(seq.Trigger))continue;
-                    if((pause || waitingForWindow) && (!Active || !engine.IsSequenceRunning(seq)))continue;
-                    if(target.IsGame && !target.Foreground)break;
+                    if(!sameContext || last.Contains(seq.Trigger) || !down.Remove(seq.Trigger))continue;
                     bool idle=!Active;
+                    bool enabled=idle || !engine.IsSequenceRunning(seq);
+                    if(waitingForWindow && enabled)continue;
+                    if(target.IsGame && !target.Foreground)break;
                     if(idle){
                         if(!CanStart())return;
                         engine=CreateEngine(AimSession.DetectDisplay(target));
                     }
-                    // A sequence can run on its own, without any regular start key.
-                    // Capture only the first mouse sequence and preserve an existing F1 point.
-                    if(aim==null && target.IsGame && !engine.ForegroundOnly && !engine.IsSequenceRunning(seq)
-                        && seq.Steps.Exists(step=>Profile.IsMouse(step.Key))){
+                    // Check the point once before starting any row on this trigger.
+                    // Otherwise a failed mouse capture would toggle only its keyboard rows.
+                    var rows=profile.Sequences.Where(s=>s.Type==0 && s.Trigger==seq.Trigger).ToArray();
+                    if(enabled && aim==null && target.IsGame && !engine.ForegroundOnly &&
+                        rows.Any(s=>s.Steps.Exists(step=>Profile.IsMouse(step.Key)))){
                         aim=CaptureAim(target);
                         if(aim==null){
                             RejectStart("게임 화면 안에 커서를 두고 마우스 연속 키를 시작하세요.");
@@ -1735,8 +1740,8 @@ namespace KeyWindow
                         }
                         activity.Write("연속 키 조준",KeyName(seq.Trigger)+" · "+aim.Status);
                     }
-                    engine.StartSequence(seq,now);
-                    bool enabled=engine.IsSequenceRunning(seq);
+                    foreach(var row in rows)
+                        if(engine.IsSequenceRunning(row)!=enabled)engine.StartSequence(row,now);
                     if(idle){
                         RunStarted(now);
                         activity.Write("시작","연속 키 단독 실행 · "+RunInfo());
@@ -1762,12 +1767,7 @@ namespace KeyWindow
                         StopForDeath();
                         return;
                     }
-                    if(engine.HudRequest==HudAction.Pause && !trayPaused){
-                        activity.Write("화면 인식",engine.HudBlock+" · 자동 재개 꺼짐");
-                        ToggleTrayPause(now);
-                        return;
-                    }
-                    bool nextPause=trayPaused || ProtectingReturn || pause || engine.FocusPaused || engine.WaitingForWindow || engine.HudBlock!=null;
+                    bool nextPause=InputPaused(pause);
                     bool pauseChanged=paused!=nextPause;
                     paused=nextPause;
                     refresh|=previousHud!=engine.HudStatus || waitingForWindow!=engine.WaitingForWindow || recovering!=engine.RecoveryPending ||
@@ -1779,7 +1779,8 @@ namespace KeyWindow
                     }
                     if(pauseChanged)activity.Write(paused ? "일시정지" : "재개",
                         ProtectingReturn ? "귀환 보호 중" : engine.WaitingForWindow ? engine.WaitStatus : engine.FocusPaused ? "게임 창 비활성" :
-                        engine.HudBlock!=null ? engine.HudBlock :
+                        !paused && engine.SequenceCount>0 && (engine.RegularBlock!=null || pause) ? "연속 키 실행" :
+                        engine.RegularBlock!=null ? engine.RegularBlock :
                         paused ? "잠시 멈춤 키" : recovering ? "자동 복구 완료" : waitingForWindow ? "활성 창 확인 완료" :
                         wasFocusPaused ? "게임 창 복귀" : previousHud!=engine.HudStatus ?
                         (engine.HudStatus==null ? "백그라운드 입력" : "사냥터 확인") : "일시정지 해제");

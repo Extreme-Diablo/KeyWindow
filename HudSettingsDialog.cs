@@ -40,7 +40,7 @@ namespace KeyWindow
             Caption(this,"OSD는 활성 게임 왼쪽 위에 화면 판정과 입력 상태를 표시합니다.",18,40,430,22,Muted,13);
             Caption(this,"일반 창이 비활성이거나 최소화되면 화면 확인 없이 입력합니다.",18,62,430,22,Muted,13);
 
-            var conditions=new Frame(this,"활성 게임에서 일시정지",16,90,432,124);
+            var conditions=new Frame(this,"활성 게임에서 일반 동작 일시정지",16,90,432,124);
             town=Option(conditions,"마을",16,24,180,current.PauseTown);
             mounted=Option(conditions,"탈것 탑승",220,24,198,current.PauseMounted);
             inventory=Option(conditions,"인벤토리 / 거래창",16,55,192,current.PauseInventory);
@@ -162,7 +162,7 @@ namespace KeyWindow
                 foreground=target!=null && target.Foreground, running=Active, paused=Active && paused,
                 sequenceOnly=Active && engine.SequenceOnly, status=TrayState(), monitoring=monitor!=null,
                 History=monitor!=null ? monitor.Recent() : null,
-                block=Active ? engine.HudBlock : null
+                block=Active ? engine.RegularBlock : null
             };
         }
 

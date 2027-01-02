@@ -44,7 +44,9 @@ namespace KeyWindow
                 if(engine.WaitingForWindow)return engine.WaitStatus+"  ·  일시정지";
                 string status=engine.CurrentHudStatus ?? engine.HudBlock ?? "화면 확인 중";
                 string mode=aim!=null && aim.Waiting && !engine.ForegroundOnly ? "조준 대기" :
-                    paused || engine.FocusPaused || engine.HudBlock!=null ? "일시정지" : "입력 중";
+                    paused || engine.FocusPaused ? "일시정지" :
+                    engine.SequenceCount>0 && (engine.SequenceOnly || engine.RegularBlock!=null) ? "연속 입력 중" :
+                    engine.RegularBlock!=null ? "일시정지" : "입력 중";
                 return status+"  ·  "+mode;
             }
             if(preview!=null)return preview+"  ·  인식 테스트";

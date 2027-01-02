@@ -326,11 +326,16 @@ class Test
     static void Integrity(string path)
     {
         Profile p=TestProfiles.WithRules();
-        var seq=new KeySequence { Trigger=Keys.F9 };
+        p.Pauses.Add(Keys.RButton);
+        var seq=new KeySequence { Trigger=Keys.X };
         p.Sequences.Add(seq);
         Reject(p.Validate,"zero steps");
-        seq.Steps.Add(new SequenceStep { Key=Keys.A, WaitMs=40 });
+        seq.Steps.Add(new SequenceStep { Key=Keys.RButton, WaitMs=40 });
         p.Save(path);
+        var shared=Profile.Read(path);
+        Check(shared.Pauses.SequenceEqual(p.Pauses) && shared.Sequences.Single().Trigger==Keys.X &&
+            shared.Sequences[0].Steps.Single().Key==Keys.RButton && shared.Sequences[0].Steps[0].WaitMs==40,
+            "pause keys shared with a sequence trigger and mouse step survive INI reload");
         byte[] before=File.ReadAllBytes(path);
         seq.Type=3;
         Reject(()=>p.Save(path),"invalid sequence type");
@@ -342,9 +347,10 @@ class Test
         p.Sequences.Add(new KeySequence { Trigger=Keys.D4, Steps={new SequenceStep{ Key=Keys.D4 }} });
         p.Save(path);
         Profile mixed=Profile.Read(path);
-        Check(mixed.Sequences[0].Type==2 && mixed.Sequences[1].Type==0 &&
+        Check(mixed.Sequences[0].Type==2 && mixed.Sequences[0].Steps.Single().Key==Keys.F2 &&
+              mixed.Sequences[1].Type==0 && mixed.Sequences[1].Steps.Single().Key==Keys.D4 &&
               mixed.Sequences.All(s=>s.Trigger==Keys.D4) && mixed.Rules.Count(r=>r.Key==Keys.D4)==2,
-              "duplicate triggers, actions and steps are accepted");
+              "existing INI preserves duplicate triggers, actions, own trigger steps and a disabled stop-key step");
         seq.Steps[0].Key=Keys.A;
         seq.Trigger=Keys.F9;
         while (seq.Steps.Count<32) seq.Steps.Add(new SequenceStep { Key=Keys.A, WaitMs=86400000 });
